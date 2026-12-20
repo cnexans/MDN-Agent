@@ -143,26 +143,33 @@ def enrich_dataset(dataset: pd.DataFrame):
 def chunks_by_tags(md: str, tags: list):
     """Parte un documento en secciones según sus encabezados.
 
+    Cada sección empieza con el texto de su título y llega hasta el próximo título de cualquiera
+    de los tags.
+
     Args:
         md: texto markdown.
         tags: encabezados HTML que abren una sección nueva, por ejemplo ['h2', 'h3'].
 
     Returns:
         Lista de dicts {'heading', 'level', 'text'}. La primera sección es la introducción
-        (heading y level en None). Se descartan las secciones sin título ni texto.
+        (heading y level en None). Se descartan las secciones vacías: las que no tienen
+        contenido además del título.
     """
     html = markdown(md, extensions=["fenced_code", "tables"])
     soup = BeautifulSoup(html, "html.parser")
     # intro antes del primer título
-    sections = [{"heading": None, "level": None, "text": ""}]
+    sections = [{"heading": None, "level": None, "text": "", "has_content": False}]
     for el in soup.children:
         if not isinstance(el, Tag):
             continue
         if el.name in tags:
-            sections.append({"heading": el.get_text(strip=True), "level": el.name, "text": ""})
+            heading = el.get_text(strip=True)
+            sections.append({"heading": heading, "level": el.name, "text": heading + "\n", "has_content": False})
         else:
-            sections[-1]["text"] += el.get_text("\n") + "\n"
-    return [s for s in sections if s["text"].strip() or s["heading"]]
+            text = el.get_text("\n") + "\n"
+            sections[-1]["text"] += text
+            sections[-1]["has_content"] = sections[-1]["has_content"] or bool(text.strip())
+    return [{k: s[k] for k in ("heading", "level", "text")} for s in sections if s["has_content"]]
 
 
 def chunk(dataset: pd.DataFrame, tags: list = ['h2', 'h3']):

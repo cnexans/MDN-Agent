@@ -156,7 +156,33 @@ def test_chunks_by_tags_h2_and_h3_split_sections():
     assert [c["heading"] for c in chunks] == [None, "Syntax", "Values", "Examples"]
     assert [c["level"] for c in chunks] == [None, "h2", "h3", "h2"]
     assert "Texto de values." in chunks[2]["text"]
-    assert "Texto de values." not in chunks[1]["text"]
+    assert "Texto de syntax." not in chunks[2]["text"]
+
+
+def test_chunks_by_tags_text_starts_with_heading():
+    chunks = chunks_by_tags(COLOR_BODY, ["h2", "h3"])
+    for c in chunks[1:]:
+        assert c["text"].startswith(c["heading"] + "\n")
+
+
+def test_chunks_by_tags_h2_does_not_include_its_h3():
+    syntax = chunks_by_tags(COLOR_BODY, ["h2", "h3"])[1]
+    assert syntax["heading"] == "Syntax"
+    assert "Texto de syntax." in syntax["text"]
+    assert "Values" not in syntax["text"] and "Texto de values." not in syntax["text"]
+
+
+def test_chunks_by_tags_h2_with_only_h3_children_is_dropped():
+    md = "## Examples\n\n### First\n\nUno.\n\n### Second\n\nDos.\n"
+    chunks = chunks_by_tags(md, ["h2", "h3"])
+    assert [c["heading"] for c in chunks] == ["First", "Second"]
+    assert chunks[0]["text"] == "First\nUno.\n"
+
+
+def test_chunks_by_tags_drops_sections_without_content():
+    md = "Intro.\n\n## Vacía\n\n## Llena\n\nTexto.\n\n## Solo subtítulos\n\n### Tampoco\n"
+    chunks = chunks_by_tags(md, ["h2", "h3"])
+    assert [c["heading"] for c in chunks] == [None, "Llena"]
 
 
 def test_chunks_by_tags_ignores_hash_inside_code_fence():

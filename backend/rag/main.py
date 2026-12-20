@@ -24,6 +24,9 @@ logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+# Corpus del TP: la JavaScript Guide de MDN.
+DEFAULT_PATTERN = './files/en-us/web/javascript/guide/**/*.md'
+
 # Valor de --embedding-model -> función que crea el modelo. Se crea al correr, después de cargar el .env.
 EMBEDDING_MODELS = {
     'openai': lambda: OpenAIEmbeddings('text-embedding-3-small', os.environ.get('OPENAI_API_KEY')),
@@ -42,7 +45,8 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--step', choices=['chunk', 'ingest', 'all'], default='all')
     p.add_argument('--dry-run', action='store_true', help='no escribe archivos ni llama al modelo de embeddings')
-    p.add_argument('--pattern', default='./files/**/*.md', help='archivos del corpus')
+    p.add_argument('--pattern', default=DEFAULT_PATTERN,
+                   help="archivos del corpus (por defecto la JavaScript Guide; todo MDN: './files/**/*.md')")
     p.add_argument('--tags', nargs='+', default=['h2', 'h3'], help='encabezados que cortan chunks')
     p.add_argument('--csv', default='data/chunks/chunks.csv')
     p.add_argument('--chroma-dir', default='data/chroma')

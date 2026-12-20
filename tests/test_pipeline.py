@@ -178,7 +178,7 @@ def test_main_dry_run_writes_nothing(corpus, tmp_path, caplog, monkeypatch):
     caplog.set_level('INFO')
     model = FakeEmbeddings()
     use_fake_model(monkeypatch, model)
-    main.main(['--dry-run', '--embedding-model', 'fake', '--csv', str(tmp_path / 'c.csv'),
+    main.main(['--pattern', './files/**/*.md', '--dry-run', '--embedding-model', 'fake', '--csv', str(tmp_path / 'c.csv'),
                '--chroma-dir', str(tmp_path / 'db')], count_tokens=count_words)
     assert 'chunks' in caplog.text and 'ingest (dry run)' in caplog.text
     assert not (tmp_path / 'c.csv').exists() and not (tmp_path / 'db').exists()
@@ -187,9 +187,13 @@ def test_main_dry_run_writes_nothing(corpus, tmp_path, caplog, monkeypatch):
 
 def test_main_steps_separately(corpus, tmp_path, monkeypatch):
     use_fake_model(monkeypatch, FakeEmbeddings())
-    args = ['--embedding-model', 'fake', '--csv', str(tmp_path / 'c.csv'), '--chroma-dir', str(tmp_path / 'db')]
+    args = ['--pattern', './files/**/*.md', '--embedding-model', 'fake', '--csv', str(tmp_path / 'c.csv'), '--chroma-dir', str(tmp_path / 'db')]
     main.main(['--step', 'chunk', *args], count_tokens=count_words)
     assert (tmp_path / 'c.csv').exists() and not (tmp_path / 'db').exists()
 
     main.main(['--step', 'ingest', *args], count_tokens=count_words)
     assert open_collection(tmp_path / 'db', 'mdn_fake-model').count() == 7
+
+
+def test_default_corpus_is_javascript_guide():
+    assert main.parse_args([]).pattern == './files/en-us/web/javascript/guide/**/*.md'

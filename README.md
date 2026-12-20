@@ -1,6 +1,6 @@
 # MDN-Agent
 
-Asistente sobre la documentación de MDN Web Docs con RAG: el corpus de `files/` se parte en chunks, se embebe y se guarda en Chroma, junto con los links entre documentos.
+Asistente sobre la documentación de MDN Web Docs con RAG: el corpus (por defecto la JavaScript Guide, `files/en-us/web/javascript/guide/`) se parte en chunks, se embebe y se guarda en Chroma, junto con los links entre documentos.
 
 ## Instalación
 
@@ -21,6 +21,7 @@ Los comandos se corren desde la raíz del repo.
 | Comando | Qué hace |
 |---|---|
 | `make rag` | Pipeline completo: genera `data/chunks/chunks.csv` y carga los embeddings en Chroma (`data/chroma`) |
+| `make generate-eval` | Genera las preguntas de evaluación (`single_chunk`, `multi_chunk`, distractoras `fuera_de_dominio` y variantes con errores ortográficos), en inglés, español y portugués, y arma `evaluacion/dataset.json` |
 | `make test` | Corre los tests unitarios |
 
 Las opciones del pipeline se pasan con `ARGS`:
