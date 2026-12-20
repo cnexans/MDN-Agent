@@ -1,6 +1,6 @@
 PYTHON ?= .venv/bin/python
 
-.PHONY: install test rag generate-eval
+.PHONY: install test rag generate-eval eval dev-ui
 
 install:            ## crea el entorno virtual e instala dependencias
 	test -d .venv || python3 -m venv .venv
@@ -41,3 +41,16 @@ rag:
 #   make generate-eval ARGS="--help"                  # todas las opciones
 generate-eval:
 	$(PYTHON) -m evaluacion.generacion.main $(ARGS)
+
+# Evaluación del RAG sobre evaluacion/dataset.json. Guarda cada corrida en evaluacion/resultados/<fecha>_<nombre>/.
+#
+#   make eval                                         # partición prueba, k=5
+#   make eval ARGS="--limit 20"                       # prueba rápida
+#   make eval ARGS="--particion todas --k 10 --nombre naive_k10"
+#   make eval ARGS="--help"                           # todas las opciones
+eval:
+	$(PYTHON) -m evaluacion.evaluar $(ARGS)
+
+# UI de desarrollo (Streamlit): pregunta, respuesta, chunks recuperados con puntaje y prompt.
+dev-ui:
+	PYTHONPATH=. $(PYTHON) -m streamlit run frontend/dev_ui.py --browser.gatherUsageStats false $(ARGS)

@@ -1,4 +1,5 @@
-"""Modelos de chat con salida estructurada: reciben un prompt y devuelven un objeto pydantic."""
+"""Modelos de chat: texto libre (complete) o salida estructurada (generate, devuelve un objeto pydantic)."""
+import threading
 from abc import ABC, abstractmethod
 from typing import TypeVar
 
@@ -32,6 +33,18 @@ class ChatModel(ABC):
         """
         ...
 
+    def complete(self, system: str, user: str) -> str:
+        """Genera una respuesta en texto libre.
+
+        Args:
+            system: instrucciones de sistema.
+            user: mensaje del usuario.
+
+        Returns:
+            El texto de la respuesta.
+        """
+        raise NotImplementedError
+
 
 class OpenAIChat(ChatModel):
     """Chat de la API de OpenAI con structured outputs."""
@@ -48,6 +61,7 @@ class OpenAIChat(ChatModel):
         self.api_key = api_key
         self.temperature = temperature
         self._client = None
+        self._lock = threading.Lock()  # tokens_used se suma desde varios hilos en la evaluación
 
     @property
     def client(self):
@@ -70,8 +84,23 @@ class OpenAIChat(ChatModel):
             messages=[{'role': 'system', 'content': system}, {'role': 'user', 'content': user}],
             response_format=schema,
         )
-        self.tokens_used += resp.usage.total_tokens
+        self._count(resp)
         message = resp.choices[0].message
         if message.parsed is None:
             raise ValueError(f'El modelo no devolvió una respuesta válida: {message.refusal}')
         return message.parsed
+
+    def complete(self, system: str, user: str) -> str:
+        """Genera una respuesta en texto libre. Suma a tokens_used los tokens que informa la API."""
+        resp = self.client.chat.completions.create(
+            model=self.name,
+            temperature=self.temperature,
+            messages=[{'role': 'system', 'content': system}, {'role': 'user', 'content': user}],
+        )
+        self._count(resp)
+        return resp.choices[0].message.content or ''
+
+    def _count(self, resp):
+        """Suma los tokens de una respuesta de la API a tokens_used."""
+        with self._lock:
+            self.tokens_used += resp.usage.total_tokens

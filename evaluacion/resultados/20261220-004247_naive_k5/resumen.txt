@@ -1,0 +1,23 @@
+== por_tipo ==
+                    n  correccion  correcta  parcial  incorrecta  citas_validas    hit  recall  precision    mrr   ndcg
+tipo                                                                                                                   
+fuera_de_dominio  138       0.880     0.833    0.094       0.072          0.116    NaN     NaN        NaN    NaN    NaN
+multi_chunk        72       0.938     0.875    0.125       0.000          1.000  0.931   0.646      0.258  0.697  0.581
+single_chunk      126       0.964     0.929    0.071       0.000          0.944  0.952   0.952      0.190  0.768  0.815
+
+== por_tipo_y_variante ==
+                            n  correccion  correcta  parcial  incorrecta  citas_validas    hit  recall  precision    mrr   ndcg
+tipo             variante                                                                                                      
+fuera_de_dominio original  46       0.891     0.848    0.087       0.065          0.087    NaN     NaN        NaN    NaN    NaN
+                 typo      92       0.875     0.826    0.098       0.076          0.130    NaN     NaN        NaN    NaN    NaN
+multi_chunk      original  24       0.958     0.917    0.083       0.000          1.000  0.958   0.688      0.275  0.736  0.622
+                 typo      48       0.927     0.854    0.146       0.000          1.000  0.917   0.625      0.250  0.677  0.561
+single_chunk     original  42       0.976     0.952    0.048       0.000          0.952  1.000   1.000      0.200  0.819  0.865
+                 typo      84       0.958     0.917    0.083       0.000          0.940  0.929   0.929      0.186  0.742  0.789
+
+== por_idioma ==
+          n  correccion  correcta  parcial  incorrecta  citas_validas    hit  recall  precision    mrr   ndcg
+idioma                                                                                                       
+en      117       0.949     0.897    0.103       0.000          0.607  0.939   0.848      0.221  0.821  0.783
+es      114       0.925     0.886    0.079       0.035          0.588  0.985   0.856      0.218  0.761  0.744
+pt      105       0.895     0.848    0.095       0.057          0.657  0.909   0.818      0.206  0.644  0.663

@@ -22,6 +22,8 @@ Los comandos se corren desde la raíz del repo.
 |---|---|
 | `make rag` | Pipeline completo: genera `data/chunks/chunks.csv` y carga los embeddings en Chroma (`data/chroma`) |
 | `make generate-eval` | Genera las preguntas de evaluación (`single_chunk`, `multi_chunk`, distractoras `fuera_de_dominio` y variantes con errores ortográficos), en inglés, español y portugués, y arma `evaluacion/dataset.json` |
+| `make eval` | Evalúa el naive RAG sobre `evaluacion/dataset.json` y guarda la corrida en `evaluacion/resultados/` |
+| `make dev-ui` | UI de desarrollo en Streamlit: respuesta, chunks recuperados y prompt |
 | `make test` | Corre los tests unitarios |
 
 Las opciones del pipeline se pasan con `ARGS`:
