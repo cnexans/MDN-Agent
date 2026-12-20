@@ -15,7 +15,7 @@ jobs:
           python-version: "3.14"
 
       - name: Instalar dependencias
-        run: pip install pandas python-frontmatter markdown beautifulsoup4 pytest
+        run: pip install -r requirements.txt pytest
 
       - name: Correr tests unitarios
         run: python -m pytest tests -q

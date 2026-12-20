@@ -9,3 +9,4 @@ pandas
 beautifulsoup4
 markdown
 tiktoken
+chromadb
