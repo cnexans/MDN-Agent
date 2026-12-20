@@ -5,6 +5,9 @@ import openai
 import os
 from dotenv import load_dotenv
 from openai import OpenAI
+import glob
+import frontmatter
+import pandas as pd
 
 
 # Singleton Configuration class
@@ -74,6 +77,19 @@ class Metrics:
             return 0.0
         return float(dot / (norm_a * norm_b))
 
+class Ingestor:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+
+    def load_dataset(self, pattern: str = './files/**/*.md'):
+        files = glob.glob(pattern, recursive=True)
+        documents = []
+        columns = ['file', 'content', 'metadata']
+        for file in files:
+            with open(file, "r") as f:
+                post = frontmatter.load(f)
+                documents.append({'file': file, 'content': post.content, 'metadata': post.metadata})
+        return pd.DataFrame(documents, range(len(documents)), columns)
 
 # Press the green button in the gutter to run the script.
 if __name__ == '__main__':

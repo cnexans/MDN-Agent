@@ -4,3 +4,8 @@ botocore[crt]
 numpy
 openai
 scikit-learn
+python-frontmatter
+pandas
+beautifulsoup4
+markdown
+tiktoken
