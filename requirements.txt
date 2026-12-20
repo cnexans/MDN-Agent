@@ -11,3 +11,6 @@ markdown
 tiktoken
 chromadb
 streamlit
+fastapi
+uvicorn
+httpx

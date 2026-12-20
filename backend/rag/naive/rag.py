@@ -1,0 +1,105 @@
+"""Naive RAG: recupera los top-k chunks, los pone numerados en el prompt y el LLM responde citándolos.
+
+Sin umbral de evidencia, sin reescritura de la query y sin reranking: es el baseline. El historial de
+la conversación se le pasa al LLM, pero la búsqueda usa solo la pregunta actual.
+"""
+import re
+from dataclasses import dataclass
+
+from backend.llm.chat import ChatModel
+from backend.rag.retrieval.dense import Chunk, DenseRetriever
+
+SYSTEM = """You answer questions about the MDN JavaScript Guide using only the numbered context below the question.
+- Cite the context you use with its number in square brackets, for example [1] or [2][3].
+- Answer in the same language as the question.
+- If the context does not contain the answer, say that the documentation does not cover it."""
+
+CITATION = re.compile(r'\[(\d+)\]')
+
+
+@dataclass
+class Answer:
+    """Resultado de una consulta.
+
+    Attributes:
+        question: la pregunta.
+        text: texto generado, con citas [n].
+        chunks: chunks recuperados; la cita [n] es chunks[n-1].
+        prompt: mensaje de usuario que se le mandó al LLM.
+    """
+    question: str
+    text: str
+    chunks: list[Chunk]
+    prompt: str
+
+    @property
+    def citations(self) -> list[int]:
+        """Números citados en la respuesta, sin repetir y en orden de aparición."""
+        return list(dict.fromkeys(int(n) for n in CITATION.findall(self.text)))
+
+    @property
+    def valid_citations(self) -> bool:
+        """True si todas las citas apuntan a un chunk recuperado (y hay al menos una)."""
+        return bool(self.citations) and all(1 <= n <= len(self.chunks) for n in self.citations)
+
+
+def build_prompt(question: str, chunks: list[Chunk]) -> str:
+    """Arma el mensaje con la pregunta y el contexto numerado.
+
+    Args:
+        question: la pregunta del usuario.
+        chunks: chunks recuperados, en orden.
+
+    Returns:
+        El mensaje de usuario para el LLM.
+    """
+    context = '\n\n'.join(
+        f'[{i}] {c.title}' + (f' > {c.heading}' if c.heading else '') + f'\n{c.text.strip()}'
+        for i, c in enumerate(chunks, start=1)
+    )
+    return f'Question: {question}\n\nContext:\n{context}'
+
+
+class NaiveRAG:
+    """Recupera y genera en un solo paso."""
+
+    def __init__(self, retriever: DenseRetriever, llm: ChatModel, k: int = 5):
+        """Arma el pipeline.
+
+        Args:
+            retriever: recuperador de chunks.
+            llm: modelo que redacta la respuesta.
+            k: chunks que se ponen en el contexto.
+        """
+        self.retriever = retriever
+        self.llm = llm
+        self.k = k
+
+    def describe(self) -> dict:
+        """Configuración y consumo del sistema, para guardar junto con los resultados de una evaluación."""
+        return {
+            'system': 'naive',
+            'k': self.k,
+            'embedding_model': self.retriever.model.name,
+            'generation_model': self.llm.name,
+            'generation_temperature': getattr(self.llm, 'temperature', None),
+            'collection': self.retriever.collection_name,
+            'tokens': {'embeddings': self.retriever.model.tokens_used, 'generation': self.llm.tokens_used},
+        }
+
+    def answer(self, question: str, chunks: list[Chunk] | None = None,
+               history: list[dict] | None = None) -> Answer:
+        """Responde una pregunta con citas a los chunks recuperados.
+
+        Args:
+            question: la pregunta del usuario.
+            chunks: chunks ya recuperados (la evaluación los recupera en lote). Si es None, los recupera.
+            history: mensajes previos de la conversación, que se le pasan al LLM antes de la pregunta.
+
+        Returns:
+            La respuesta con los chunks usados y el prompt.
+        """
+        if chunks is None:
+            chunks = self.retriever.retrieve(question, self.k)
+        prompt = build_prompt(question, chunks)
+        return Answer(question, self.llm.complete(SYSTEM, prompt, history), chunks, prompt)

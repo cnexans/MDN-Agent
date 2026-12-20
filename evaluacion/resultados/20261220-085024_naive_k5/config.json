@@ -1,0 +1,22 @@
+{
+  "date": "2026-12-20T08:50:24",
+  "version": "abce21b0-dirty",
+  "system": "naive",
+  "k": 5,
+  "embedding_model": "text-embedding-3-small",
+  "generation_model": "gpt-4.1-mini",
+  "generation_temperature": 0,
+  "collection": "mdn_text-embedding-3-small",
+  "tokens": {
+    "embeddings": 11420,
+    "generation": 1077909,
+    "judge": 258323
+  },
+  "dataset": "evaluacion/dataset.json",
+  "dataset_sha256": "58e81d7d87e228c166b3c4f6a13378193e5b4e12381ea4c72643476366843ff2",
+  "partition": "prueba",
+  "questions": 444,
+  "errors": 0,
+  "judge_model": "gpt-4.1",
+  "duration_s": 252.2
+}

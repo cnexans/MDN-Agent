@@ -1,0 +1,49 @@
+{
+  "date": "2026-12-20T08:45:54",
+  "version": "abce21b0-dirty",
+  "system": "naive",
+  "embedding_model": "text-embedding-3-small",
+  "generation_model": "gpt-4.1-mini",
+  "generation_temperature": 0,
+  "collection": "mdn_text-embedding-3-small",
+  "judge_model": "gpt-4.1",
+  "dataset": "evaluacion/dataset.json",
+  "dataset_sha256": "58e81d7d87e228c166b3c4f6a13378193e5b4e12381ea4c72643476366843ff2",
+  "partition": "calibracion",
+  "questions": 156,
+  "ks": [
+    1,
+    2,
+    3,
+    5,
+    8,
+    10,
+    15,
+    20
+  ],
+  "answer_ks": [
+    15,
+    20
+  ],
+  "tolerance": 0.01,
+  "criterion": "correctness",
+  "scores": {
+    "15": 0.965,
+    "20": 0.968
+  },
+  "best_k": 15,
+  "tokens": {
+    "embeddings": 3800,
+    "by_k": {
+      "15": {
+        "generation": 1055046,
+        "judge": 100349
+      },
+      "20": {
+        "generation": 1403777,
+        "judge": 100673
+      }
+    }
+  },
+  "duration_s": 203.5
+}

@@ -1,6 +1,6 @@
 PYTHON ?= .venv/bin/python
 
-.PHONY: install test rag generate-eval eval dev-ui
+.PHONY: install test rag generate-eval eval sweep dev-ui api start
 
 install:            ## crea el entorno virtual e instala dependencias
 	test -d .venv || python3 -m venv .venv
@@ -25,32 +25,50 @@ test:               ## corre los tests unitarios
 # Para guardar el log en un archivo (los logs salen por stderr):
 #   mkdir -p logs && make rag 2>&1 | tee logs/rag.log
 rag:
-	$(PYTHON) -m backend.rag.main $(ARGS)
+	$(PYTHON) -m backend.rag.ingestion.main $(ARGS)
 
 # Preguntas de evaluación: single_chunk, multi_chunk, distractoras (fuera_de_dominio) y variantes con errores (typos).
-# Escribe evaluacion/generado/*.jsonl y arma evaluacion/dataset.json (sumando evaluacion/fijas.json si existe).
+# Escribe evaluacion/generated/*.jsonl y arma evaluacion/dataset.json (sumando evaluacion/fixed.json si existe).
 #
 #   make generate-eval                                # todo, en en/es/pt: 20 single + 10 multi + 5 distractoras por categoría, + 2 typos c/u
 #   make generate-eval ARGS="--dry-run"               # qué chunks y pares usaría, sin llamar al LLM
-#   make generate-eval ARGS="--tipos single --n-single 40"
-#   make generate-eval ARGS="--tipos multi --n-multi 15 --seed 7"
-#   make generate-eval ARGS="--calibracion 0.5"       # fracción de preguntas para calibración
-#   make generate-eval ARGS="--idiomas es pt"         # solo español y portugués
-#   make generate-eval ARGS="--tipos distractoras --n-distractoras 10 --categorias saludos offtopic"
-#   make generate-eval ARGS="--tipos typos --variantes-typo 3 --tasa-typo 0.1"   # solo variantes, sin LLM
+#   make generate-eval ARGS="--types single --n-single 40"
+#   make generate-eval ARGS="--types multi --n-multi 15 --seed 7"
+#   make generate-eval ARGS="--calibration-share 0.5" # fracción de preguntas para calibración
+#   make generate-eval ARGS="--languages es pt"       # solo español y portugués
+#   make generate-eval ARGS="--types distractors --n-distractors 10 --categories saludos offtopic"
+#   make generate-eval ARGS="--types informal"         # solo variantes informales en español
+#   make generate-eval ARGS="--types typos --typo-variants 3 --typo-rate 0.1"   # solo variantes, sin LLM
 #   make generate-eval ARGS="--help"                  # todas las opciones
 generate-eval:
-	$(PYTHON) -m evaluacion.generacion.main $(ARGS)
+	$(PYTHON) -m evaluacion.generation.main $(ARGS)
 
 # Evaluación del RAG sobre evaluacion/dataset.json. Guarda cada corrida en evaluacion/resultados/<fecha>_<nombre>/.
 #
 #   make eval                                         # partición prueba, k=5
 #   make eval ARGS="--limit 20"                       # prueba rápida
-#   make eval ARGS="--particion todas --k 10 --nombre naive_k10"
+#   make eval ARGS="--partition todas --k 10 --name naive_k10"
 #   make eval ARGS="--help"                           # todas las opciones
 eval:
 	$(PYTHON) -m evaluacion.evaluar $(ARGS)
 
-# UI de desarrollo (Streamlit): pregunta, respuesta, chunks recuperados con puntaje y prompt.
+# Barrido de top-k sobre la partición calibracion: recuperación para varios k (sin LLM) y respuestas
+# juzgadas para algunos; elige el k óptimo y escribe report.md en evaluacion/resultados/<fecha>_sweep_<sistema>/.
+#
+#   make sweep                                        # naive, ks 1..20, respuestas con k 3 5 8 10
+#   make sweep ARGS="--answer-ks"                     # solo recuperación
+#   make sweep ARGS="--system naive --ks 1 5 10 20 --answer-ks 5 10"
+sweep:
+	$(PYTHON) -m evaluacion.topk_sweep $(ARGS)
+
+# UI de desarrollo (Streamlit, :8502): pregunta, respuesta, chunks recuperados con puntaje y prompt.
 dev-ui:
-	PYTHONPATH=. $(PYTHON) -m streamlit run frontend/dev_ui.py --browser.gatherUsageStats false $(ARGS)
+	PYTHONPATH=. $(PYTHON) -m streamlit run frontend/dev_ui.py --server.port 8502 --browser.gatherUsageStats false $(ARGS)
+
+# API (FastAPI) con POST /predict y GET /health; documentación en http://localhost:8000/docs
+api:
+	$(PYTHON) -m uvicorn backend.api.main:app --port 8000 $(ARGS)
+
+# Backend (API :8000) + frontend de chat (Streamlit :8501), juntos. Ctrl+C apaga los dos.
+start:
+	PYTHON=$(PYTHON) ./start.sh

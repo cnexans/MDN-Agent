@@ -33,12 +33,13 @@ class ChatModel(ABC):
         """
         ...
 
-    def complete(self, system: str, user: str) -> str:
+    def complete(self, system: str, user: str, history: list[dict] | None = None) -> str:
         """Genera una respuesta en texto libre.
 
         Args:
             system: instrucciones de sistema.
             user: mensaje del usuario.
+            history: mensajes previos de la conversación, [{'role': 'user'|'assistant', 'content': str}].
 
         Returns:
             El texto de la respuesta.
@@ -90,13 +91,12 @@ class OpenAIChat(ChatModel):
             raise ValueError(f'El modelo no devolvió una respuesta válida: {message.refusal}')
         return message.parsed
 
-    def complete(self, system: str, user: str) -> str:
+    def complete(self, system: str, user: str, history: list[dict] | None = None) -> str:
         """Genera una respuesta en texto libre. Suma a tokens_used los tokens que informa la API."""
-        resp = self.client.chat.completions.create(
-            model=self.name,
-            temperature=self.temperature,
-            messages=[{'role': 'system', 'content': system}, {'role': 'user', 'content': user}],
-        )
+        messages = [{'role': 'system', 'content': system}]
+        messages += [{'role': m['role'], 'content': m['content']} for m in history or []]
+        messages.append({'role': 'user', 'content': user})
+        resp = self.client.chat.completions.create(model=self.name, temperature=self.temperature, messages=messages)
         self._count(resp)
         return resp.choices[0].message.content or ''
 

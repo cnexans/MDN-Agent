@@ -6,11 +6,11 @@ import pandas as pd
 import pytest
 from chromadb.config import Settings
 
-from backend.rag import main
-from backend.rag.dataset import add_token_counts, chunk, enrich_dataset, load_dataset, read_chunks_csv, to_csv_frame
+from backend.rag.ingestion import main
+from backend.rag.ingestion.dataset import add_token_counts, chunk, enrich_dataset, load_dataset, read_chunks_csv, to_csv_frame
 from backend.rag.embeddings import EmbeddingModel, OpenAIEmbeddings
-from backend.rag.ingestor import Ingestor, chunk_metadata
-from backend.rag.metrics import chunk_metrics
+from backend.rag.ingestion.ingestor import Ingestor, chunk_metadata
+from backend.rag.ingestion.metrics import chunk_metrics
 from tests.test_dataset import corpus  # noqa: F401  (fixture con un corpus mínimo)
 
 

@@ -1,7 +1,7 @@
 import pytest
 
 import ingest
-from backend.rag import main as rag
+from backend.rag.ingestion import main as rag
 from tests.test_dataset import corpus  # noqa: F401  (fixture con un corpus mínimo)
 from tests.test_pipeline import FakeEmbeddings, count_words
 

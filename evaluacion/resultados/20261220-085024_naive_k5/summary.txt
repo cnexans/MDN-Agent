@@ -1,0 +1,26 @@
+== by_type ==
+                    n  correctness  correct  partial  incorrect  valid_citations    hit  recall  precision    mrr   ndcg  doc_hit  doc_recall
+tipo                                                                                                                                         
+fuera_de_dominio  154        0.834    0.799    0.071      0.130            0.169    NaN     NaN        NaN    NaN    NaN      NaN         NaN
+multi_chunk       140        0.871    0.793    0.157      0.050            1.000  0.814   0.574      0.256  0.642  0.518    0.900       0.843
+single_chunk      150        0.987    0.980    0.013      0.007            0.987  0.960   0.960      0.192  0.806  0.845    0.967       0.967
+
+== by_type_and_variant ==
+                            n  correctness  correct  partial  incorrect  valid_citations    hit  recall  precision    mrr   ndcg  doc_hit  doc_recall
+tipo             variant                                                                                                                             
+fuera_de_dominio informal  16        0.781    0.750    0.062      0.188            0.062    NaN     NaN        NaN    NaN    NaN      NaN         NaN
+                 original  46        0.870    0.826    0.087      0.087            0.174    NaN     NaN        NaN    NaN    NaN      NaN         NaN
+                 typo      92        0.826    0.793    0.065      0.141            0.185    NaN     NaN        NaN    NaN    NaN      NaN         NaN
+multi_chunk      informal  14        0.929    0.857    0.143      0.000            1.000  0.857   0.649      0.286  0.613  0.540    0.929       0.929
+                 original  42        0.845    0.762    0.167      0.071            1.000  0.857   0.597      0.267  0.689  0.548    0.929       0.845
+                 typo      84        0.875    0.798    0.155      0.048            1.000  0.786   0.551      0.245  0.624  0.499    0.881       0.827
+single_chunk     informal  15        1.000    1.000    0.000      0.000            1.000  1.000   1.000      0.200  0.880  0.910    1.000       1.000
+                 original  45        1.000    1.000    0.000      0.000            0.978  1.000   1.000      0.200  0.896  0.923    1.000       1.000
+                 typo      90        0.978    0.967    0.022      0.011            0.989  0.933   0.933      0.187  0.748  0.795    0.944       0.944
+
+== by_language ==
+          n  correctness  correct  partial  incorrect  valid_citations    hit  recall  precision    mrr   ndcg  doc_hit  doc_recall
+idioma                                                                                                                             
+en      138        0.906    0.862    0.087      0.051            0.681  0.908   0.786      0.225  0.778  0.724    0.954       0.914
+es      180        0.900    0.861    0.078      0.061            0.672  0.888   0.780      0.229  0.720  0.690    0.931       0.914
+pt      126        0.885    0.849    0.071      0.079            0.786  0.874   0.753      0.211  0.684  0.646    0.920       0.891
