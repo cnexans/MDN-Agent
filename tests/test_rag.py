@@ -189,3 +189,9 @@ def test_topk_sweep_end_to_end(chroma, tmp_path, monkeypatch):
     assert config['criterion'] == 'correctness' and config['best_k'] == 1   # el juez falso no cambia con k
     report = (run / 'report.md').read_text()
     assert '**k óptimo: 1**' in report and 'titulo' in report
+
+    from evaluacion import plots
+    written = plots.main(['--dataset', str(tmp_path / 'dataset.json'), '--results', str(tmp_path / 'res'),
+                          '--out', str(tmp_path / 'fig')])
+    assert sorted(p.name for p in written) == ['correctness_at_k.png', 'recall_at_k.png']   # sin corridas para comparar
+    assert all(p.stat().st_size > 0 for p in written)

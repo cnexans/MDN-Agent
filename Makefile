@@ -1,6 +1,6 @@
 PYTHON ?= .venv/bin/python
 
-.PHONY: install test rag generate-eval eval sweep dev-ui api start
+.PHONY: install test rag generate-eval eval sweep plots dev-ui api start
 
 install:            ## crea el entorno virtual e instala dependencias
 	test -d .venv || python3 -m venv .venv
@@ -60,6 +60,13 @@ eval:
 #   make sweep ARGS="--system naive --ks 1 5 10 20 --answer-ks 5 10"
 sweep:
 	$(PYTHON) -m evaluacion.topk_sweep $(ARGS)
+
+# Gráficos (PNG en evaluacion/figures/) a partir de los barridos y corridas ya guardados; no llama a modelos.
+#
+#   make plots                                        # naive, resultados sobre el dataset actual
+#   make plots ARGS="--compare evaluacion/resultados/<k5> evaluacion/resultados/<k15>"
+plots:
+	$(PYTHON) -m evaluacion.plots $(ARGS)
 
 # UI de desarrollo (Streamlit, :8502): pregunta, respuesta, chunks recuperados con puntaje y prompt.
 dev-ui:

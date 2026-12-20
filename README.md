@@ -24,6 +24,7 @@ Los comandos se corren desde la raíz del repo.
 | `make generate-eval` | Genera las preguntas de evaluación (`single_chunk`, `multi_chunk`, preguntas escritas viendo solo el título del documento, distractoras `fuera_de_dominio` y variantes informales y con errores ortográficos), en inglés, español y portugués, y arma `evaluacion/dataset.json` |
 | `make eval` | Evalúa el naive RAG sobre `evaluacion/dataset.json` y guarda la corrida en `evaluacion/resultados/` |
 | `make sweep` | Barrido de top-k en la partición `calibracion`: métricas por k, k óptimo y `report.md` en `evaluacion/resultados/` |
+| `make plots` | Gráficos del barrido y de la comparación en `prueba` (`evaluacion/figures/`), a partir de los resultados guardados |
 | `make dev-ui` | UI de desarrollo en Streamlit: respuesta, chunks recuperados y prompt |
 | `make start` | Levanta la API (`:8000`) y el frontend de chat (`:8501`); necesita `API_KEYS` y `FRONTEND_API_KEY` en `.env` (ver `.env.example`) |
 | `make api` | Solo la API: `POST /predict`, `GET /health`, docs en `/docs` |
@@ -60,7 +61,7 @@ backend/
   llm/            modelos de chat (OpenAI)
   api/            API (FastAPI): POST /predict, GET /health
 frontend/       chat (app.py, habla con la API) y UI de desarrollo (dev_ui.py)
-evaluacion/     dataset.json, evaluar.py, topk_sweep.py, systems.py (sistemas a evaluar), resultados/ y generation/
+evaluacion/     dataset.json, evaluar.py, topk_sweep.py, plots.py, systems.py (sistemas a evaluar), resultados/, figures/ y generation/
 tests/         tests unitarios (corren en CI en cada push)
 notebooks/     notebook de exploración
 files/         corpus de MDN
@@ -98,18 +99,24 @@ Resultados en `calibracion` (`evaluacion/resultados/20261220-084216_sweep_naive/
 | 15 | 0,975 | 0,800 | 0,965 | 0,950 | 1.055k |
 | 20 | 0,975 | 0,933 | 0,968 | 0,967 | 1.404k |
 
+![Recall@k por tipo, a nivel chunk y documento](evaluacion/figures/recall_at_k.png)
+
+![Corrección por tipo según k y tokens de generación](evaluacion/figures/correctness_at_k.png)
+
 **k elegido: 15.** La ganancia viene casi toda de `multi_chunk`: con k chico falta uno de los chunks necesarios. En `single_chunk` el recall se estanca desde k=10 y la corrección casi no cambia.
 
 ### Confirmación en `prueba`
 
-Con el k elegido en calibración se evaluó `prueba` (444 preguntas), contra k=5 sobre las mismas preguntas (`evaluacion/resultados/20261220-085045_naive_k15/` y `20261220-085024_naive_k5/`). La diferencia es pareada por pregunta, con intervalo bootstrap al 95%:
+Con el k elegido en calibración se evaluó `prueba` (444 preguntas), contra k=5 sobre las mismas preguntas (`evaluacion/resultados/20261220-085045_naive_k15/` y `20261220-085024_naive_k5/`). La diferencia es pareada por pregunta, con intervalo bootstrap al 95% (5.000 remuestreos de preguntas):
 
 | Tipo | k=5 | k=15 | Diferencia (IC 95%) |
 |---|---|---|---|
 | Todas | 0,898 | 0,909 | +0,011 [−0,010; +0,033] |
-| `single_chunk` | 0,987 | 1,000 | +0,013 [0,000; +0,030] |
-| `multi_chunk` | 0,871 | 0,911 | **+0,039 [+0,007; +0,075]** |
+| `single_chunk` | 0,987 | 1,000 | +0,013 [0,000; +0,033] |
+| `multi_chunk` | 0,871 | 0,911 | **+0,039 [+0,004; +0,079]** |
 | `fuera_de_dominio` | 0,834 | 0,818 | −0,016 [−0,065; +0,029] |
+
+![Diferencia pareada de corrección entre k=15 y k=5 en prueba](evaluacion/figures/paired_difference.png)
 
 Recuperación con k=15: recall 1,000 en `single_chunk` y 0,751 en `multi_chunk` (0,574 con k=5).
 
@@ -125,6 +132,8 @@ En `prueba`, las `multi_chunk` generadas desde el título se recuperan mucho peo
 |---|---|---|---|
 | Viendo los chunks (80) | 0,681 | 0,844 | 0,981 |
 | Desde el título (60) | 0,432 | 0,626 | 0,817 |
+
+![Recall de multi_chunk según el origen de la pregunta](evaluacion/figures/recall_by_origin.png)
 
 Las métricas sobre preguntas generadas viendo el chunk sobrestiman la recuperación. En `calibracion` hay pocas preguntas desde el título y la diferencia no se ve, así que el k elegido puede quedar corto para preguntas reales.
 
