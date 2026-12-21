@@ -30,6 +30,7 @@ from dotenv import load_dotenv
 
 from backend.llm.chat import OpenAIChat
 from backend.log import setup_logging
+from backend.rag.chunking.versions import DEFAULT_CHUNKER, csv_path
 from backend.rag.ingestion.dataset import read_chunks_csv
 from evaluacion.generation.distractors import CATEGORIES, generate_distractors
 from evaluacion.generation.files import merge, read_jsonl, write_jsonl
@@ -44,7 +45,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Valor de --llm -> función que crea el modelo. Se crea al correr, después de cargar el .env.
 LLMS = {
-    'openai': lambda: OpenAIChat('gpt-4.1-mini', os.environ.get('OPENAI_API_KEY')),
+    'openai': lambda: OpenAIChat('gpt-6-luna', os.environ.get('OPENAI_API_KEY')),
 }
 
 # Tipo -> archivo JSONL en --generated. Las variantes (informal, typos) van al final porque parten de los demás.
@@ -87,7 +88,7 @@ def parse_args(argv=None):
     p.add_argument('--calibration-share', type=float, default=0.3, help='fracción de preguntas para calibración')
     p.add_argument('--min-tokens', type=int, default=50, help='chunks más cortos no se usan')
     p.add_argument('--max-tokens', type=int, default=2000, help='chunks más largos no se usan')
-    p.add_argument('--csv', default='data/chunks/chunks.csv')
+    p.add_argument('--csv', default=str(csv_path(DEFAULT_CHUNKER)), help='CSV de chunks (por defecto, el del chunking por defecto)')
     p.add_argument('--generated', default='evaluacion/generated', help='carpeta de los JSONL generados')
     p.add_argument('--fixed', default='evaluacion/fixed.json', help='preguntas escritas a mano')
     p.add_argument('--dataset', default='evaluacion/dataset.json')

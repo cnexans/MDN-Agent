@@ -1,7 +1,7 @@
 """Gráficos del barrido de top-k y de la comparación en prueba. Desde la raíz:
 
-    python -m evaluacion.plots                       # naive, últimos resultados sobre el dataset actual
-    python -m evaluacion.plots --system naive --out evaluacion/figures
+    python -m evaluacion.plots                       # v0_naive, últimos resultados sobre el dataset actual
+    python -m evaluacion.plots --system v0_naive --out evaluacion/figures
     python -m evaluacion.plots --sweeps evaluacion/resultados/<a> evaluacion/resultados/<b> \\
                                --compare evaluacion/resultados/<k5> evaluacion/resultados/<k15>
 
@@ -11,10 +11,13 @@ Lee los resultados que ya están en evaluacion/resultados/ (no llama a ningún m
     correctness_at_k.png    corrección por tipo y tokens de generación por k (barrido)
     recall_by_origin.png    recall de multi_chunk según cómo se generó la pregunta (prueba)
     paired_difference.png   diferencia pareada de corrección entre dos k, con IC bootstrap al 95% (prueba)
+    judges.png              corrección según cada juez y acuerdo entre jueces, por tipo (prueba, con 2+ jueces)
+    threshold.png           similitud del primer chunk y corrección según el umbral de relevancia (barrido del umbral)
 
 Por defecto usa los barridos del sistema hechos sobre el evaluacion/dataset.json actual (mismo
-sha256), y para la comparación las dos corridas de evaluar.py más recientes del sistema en
-prueba con k distintos.
+sha256) con el mismo panel de jueces que el barrido más reciente, y para la comparación las dos
+corridas de evaluar.py más recientes del sistema en prueba con k distintos y el mismo panel de
+jueces que la más reciente. Así no se mezclan corridas juzgadas por paneles distintos.
 """
 import argparse
 import hashlib
@@ -30,6 +33,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from backend.log import setup_logging  # noqa: E402
+from backend.rag.versions import DEFAULT_VERSION  # noqa: E402
 from evaluacion.generation.files import read_jsonl  # noqa: E402
 from evaluacion.metrics import SCORES  # noqa: E402
 from evaluacion.topk_sweep import pick_k  # noqa: E402
@@ -55,20 +59,36 @@ def read_config(run_dir: Path) -> dict:
     return json.loads((run_dir / 'config.json').read_text(encoding='utf-8'))
 
 
+def judges_of(config: dict) -> tuple:
+    """Panel de jueces de una corrida; las anteriores al panel guardaban un solo 'judge_model'."""
+    judges = config.get('judges') or [config.get('judge_model')]
+    return tuple(j if not j or ':' in j else f'openai:{j}' for j in judges)
+
+
 def find_sweeps(results: Path, system: str, dataset_sha: str) -> list[Path]:
-    """Barridos del sistema sobre el dataset dado (carpetas con report.md)."""
-    return sorted(d for d in results.iterdir() if (d / 'report.md').exists()
-                  and read_config(d).get('system') == system and read_config(d).get('dataset_sha256') == dataset_sha)
+    """Barridos del sistema sobre el dataset dado, con el panel de jueces del más reciente."""
+    sweeps = sorted(d for d in results.iterdir() if (d / 'report.md').exists()
+                    and read_config(d).get('system') == system and read_config(d).get('dataset_sha256') == dataset_sha)
+    if not sweeps:
+        return []
+    panel = judges_of(read_config(sweeps[-1]))
+    return [d for d in sweeps if judges_of(read_config(d)) == panel]
 
 
 def find_compare(results: Path, system: str, dataset_sha: str) -> list[Path]:
-    """Las dos corridas más recientes de evaluar.py del sistema en prueba con k distintos, ordenadas por k."""
-    runs = {}
+    """Las dos corridas más recientes de evaluar.py del sistema en prueba con k distintos y el mismo panel
+    de jueces que la más reciente, ordenadas por k."""
+    runs, panel = {}, None
     for d in sorted(results.iterdir(), reverse=True):
         if not (d / 'answers.jsonl').exists():
             continue
         c = read_config(d)
-        if c.get('system') == system and c.get('dataset_sha256') == dataset_sha and c.get('partition') == 'prueba':
+        if c.get('system') != system or c.get('dataset_sha256') != dataset_sha or c.get('partition') != 'prueba':
+            continue
+        if c.get('min_score'):        # las corridas con umbral se comparan aparte (find_threshold_compare)
+            continue
+        panel = panel or judges_of(c)
+        if judges_of(c) == panel:
             runs.setdefault(c['k'], d)
         if len(runs) == 2:
             break
@@ -77,7 +97,8 @@ def find_compare(results: Path, system: str, dataset_sha: str) -> list[Path]:
 
 def load_sweeps(dirs: list[Path]):
     """Junta los barridos: recuperación (de cualquiera, es la misma), respuestas por k, tokens y k elegido."""
-    retrieval = pd.read_csv(dirs[0] / 'retrieval.csv')
+    widest = max(dirs, key=lambda d: max(read_config(d)['ks']))       # el que llega al k más grande
+    retrieval = pd.read_csv(widest / 'retrieval.csv')
     answers, tokens, scores, tolerance = [], {}, {}, 0.01
     for d in dirs:
         c = read_config(d)
@@ -106,7 +127,7 @@ def end_label(ax, x, y, text, color=TEXT, dy=0):
     ax.annotate(text, (x, y), xytext=(6, dy), textcoords='offset points', va='center', color=color, fontsize=9)
 
 
-def plot_recall(retrieval: pd.DataFrame, best_k, partition: str, out: Path):
+def plot_recall(retrieval: pd.DataFrame, best_k, partition: str, system: str, out: Path):
     """Recall@k por tipo, nivel chunk (línea llena) y nivel documento (punteada)."""
     means = retrieval.groupby(['tipo', 'k'])[['recall', 'doc_recall']].mean()
     fig, ax = plt.subplots(figsize=(7, 4.2))
@@ -122,7 +143,7 @@ def plot_recall(retrieval: pd.DataFrame, best_k, partition: str, out: Path):
     ax.plot([], [], color=TEXT_2, linewidth=1.5, linestyle=(0, (4, 2)), label='nivel documento')
     ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.16), ncol=2)
     ax.set(xlabel='k (chunks recuperados)', ylabel='recall@k', ylim=(0, 1.05), xticks=sorted(retrieval['k'].unique()))
-    ax.set_title(f'Recall@k del naive RAG (partición {partition})')
+    ax.set_title(f'Recall@k de {system} (partición {partition})')
     fig.savefig(out / 'recall_at_k.png')
     plt.close(fig)
 
@@ -194,6 +215,96 @@ def plot_recall_by_origin(runs: list[Path], out: Path):
     plt.close(fig)
 
 
+def plot_judges(run: Path, out: Path) -> bool:
+    """Corrección según cada juez y según el panel, y % de acuerdo, por tipo. False si hay un solo juez."""
+    config = read_config(run)
+    judges = config.get('judges') or []
+    if len(judges) < 2:
+        return False
+    df = load_run(run)
+    df = df[df['verdict'].notna()]
+    types = ['single_chunk', 'multi_chunk', 'fuera_de_dominio']
+    series = {j: df['verdicts'].map(lambda v, j=j: SCORES.get((v or {}).get(j))) for j in judges}
+    series['panel'] = df['verdict'].map(SCORES)
+    shades = ['#a9cbf2', '#5a9be8', COLORS['single_chunk']][-len(judges):] + [TEXT]
+    fig, (ax, ax2) = plt.subplots(1, 2, figsize=(11, 3.8), gridspec_kw={'width_ratios': [3, 2], 'wspace': 0.45})
+    height = 0.8 / len(series)
+    for i, (name, s) in enumerate(series.items()):
+        means = [s[df['tipo'] == t].mean() for t in types]
+        y = np.arange(len(types)) + (i - (len(series) - 1) / 2) * height
+        ax.barh(y, means, height=height * 0.9, color=shades[i], label=name.removeprefix('openai:'))
+        for yy, v in zip(y, means):
+            ax.annotate(f'{v:.3f}', (v, yy), xytext=(3, 0), textcoords='offset points', va='center', fontsize=8,
+                        color=TEXT)
+    ax.set_yticks(range(len(types)), [LABELS[t] for t in types])
+    ax.invert_yaxis()
+    ax.set(xlim=(0.5, 1.06), xlabel='corrección media (correct=1, partial=0,5)')
+    ax.grid(axis='y', visible=False)
+    ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.2), ncol=len(series))
+    ax.set_title(f"Corrección según cada juez (prueba, k={config['k']})")
+
+    agreement = [df.loc[df['tipo'] == t, 'judge_agreement'].mean() for t in types]
+    ax2.barh(range(len(types)), agreement, color=[COLORS[t] for t in types], height=0.55)
+    for yy, v in enumerate(agreement):
+        ax2.annotate(f'{v:.0%}', (v, yy), xytext=(3, 0), textcoords='offset points', va='center', fontsize=9, color=TEXT)
+    ax2.set_yticks(range(len(types)), [LABELS[t] for t in types])
+    ax2.invert_yaxis()
+    ax2.set(xlim=(0, 1.12), xlabel='preguntas con el mismo veredicto')
+    ax2.grid(axis='y', visible=False)
+    ax2.set_title('Acuerdo entre jueces')
+    fig.savefig(out / 'judges.png')
+    plt.close(fig)
+    return True
+
+
+def find_threshold_sweep(results: Path, system: str, dataset_sha: str) -> Path | None:
+    """El barrido del umbral más reciente del sistema sobre el dataset (carpeta con gating.csv)."""
+    runs = sorted(d for d in results.iterdir() if (d / 'gating.csv').exists()
+                  and read_config(d).get('system') == system and read_config(d).get('dataset_sha256') == dataset_sha)
+    return runs[-1] if runs else None
+
+
+def plot_threshold(run: Path, out: Path):
+    """Similitud del primer chunk (dominio contra fuera de dominio) y corrección por tipo según el umbral."""
+    config = read_config(run)
+    scores = pd.read_csv(run / 'scores.csv')
+    best = config['best_threshold']
+    fig, (ax, ax2) = plt.subplots(1, 2, figsize=(11, 4), gridspec_kw={'wspace': 0.3})
+    bins = np.arange(0, 0.85, 0.025)
+    for in_domain, name, color in [(True, 'preguntas del dominio', COLORS['single_chunk']),
+                                   (False, 'fuera de dominio', COLORS['fuera_de_dominio'])]:
+        values = scores.loc[scores['in_domain'] == in_domain, 'top1']
+        ax.hist(values, bins=bins, color=color, alpha=0.75, label=f'{name} (n={len(values)})',
+                edgecolor='white', linewidth=1)
+    ax.axvline(best, color=TEXT_2, linestyle=(0, (3, 3)), linewidth=1)
+    ax.annotate(f'umbral elegido = {best:g}', (best, 0.97), xycoords=('data', 'axes fraction'), xytext=(4, 0),
+                textcoords='offset points', color=TEXT_2, fontsize=9, va='top')
+    ax.set(xlabel='similitud coseno del primer chunk recuperado', ylabel='preguntas')
+    ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.17), ncol=2)
+    ax.set_title(f"Similitud del primer chunk ({config['partition']})")
+
+    answers = []
+    for f in run.glob('answers_t*.jsonl'):
+        answers.append(pd.DataFrame(read_jsonl(f)).assign(threshold=float(f.stem.removeprefix('answers_t'))))
+    if answers:
+        df = pd.concat(answers).assign(score=lambda d: d['verdict'].map(SCORES))
+        means = df.groupby(['tipo', 'threshold'])['score'].mean()
+        for tipo in ['single_chunk', 'multi_chunk', 'fuera_de_dominio']:
+            m = means.loc[tipo]
+            ax2.plot(m.index, m.values, color=COLORS[tipo], linewidth=2, marker='o', markersize=5, label=LABELS[tipo])
+        overall = df.groupby('threshold')['score'].mean()
+        ax2.plot(overall.index, overall.values, color=TEXT, linewidth=1.5, linestyle=(0, (1, 2)), label='todas')
+        ax2.axvline(best, color=TEXT_2, linestyle=(0, (3, 3)), linewidth=1)
+        ax2.set(xlabel='umbral de relevancia (0 = sin umbral)', ylabel='corrección media',
+                xticks=sorted(overall.index))
+        ax2.legend(loc='upper center', bbox_to_anchor=(0.5, -0.17), ncol=4, columnspacing=1)
+        ax2.set_title(f"Corrección según el umbral (k={config['k']})")
+    else:
+        ax2.set_visible(False)
+    fig.savefig(out / 'threshold.png')
+    plt.close(fig)
+
+
 def bootstrap_ci(d: np.ndarray, n: int = 5000, seed: int = 0) -> tuple[float, float]:
     """Intervalo percentil al 95% de la media, remuestreando preguntas con reposición."""
     rng = np.random.default_rng(seed)
@@ -230,7 +341,7 @@ def plot_paired_difference(runs: list[Path], out: Path):
 def parse_args(argv=None):
     """Lee las opciones de la línea de comandos."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--system', default='naive', help='sistema cuyos resultados se grafican')
+    p.add_argument('--system', default=DEFAULT_VERSION, help='versión del RAG cuyos resultados se grafican')
     p.add_argument('--dataset', default='evaluacion/dataset.json', help='solo resultados sobre este dataset')
     p.add_argument('--results', default='evaluacion/resultados')
     p.add_argument('--sweeps', nargs='*', type=Path, default=None, help='carpetas de barridos (por defecto, todas)')
@@ -252,7 +363,7 @@ def main(argv=None):
     if sweeps:
         retrieval, answers, tokens, best_k = load_sweeps(sweeps)
         partition = read_config(sweeps[0])['partition']
-        plot_recall(retrieval, best_k, partition, args.out)
+        plot_recall(retrieval, best_k, partition, args.system, args.out)
         written.append(args.out / 'recall_at_k.png')
         if not answers.empty:
             plot_correctness(answers, tokens, best_k, partition, args.out)
@@ -265,6 +376,13 @@ def main(argv=None):
         plot_recall_by_origin(runs, args.out)
         plot_paired_difference(runs, args.out)
         written += [args.out / 'recall_by_origin.png', args.out / 'paired_difference.png']
+        if plot_judges(runs[-1], args.out):
+            written.append(args.out / 'judges.png')
+
+    threshold_run = find_threshold_sweep(results, args.system, sha)
+    if threshold_run:
+        plot_threshold(threshold_run, args.out)
+        written.append(args.out / 'threshold.png')
     else:
         logger.warning('no hay dos corridas de %s en prueba con k distintos para comparar', args.system)
 

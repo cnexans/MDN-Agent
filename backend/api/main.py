@@ -1,15 +1,19 @@
-"""API del asistente: POST /predict y GET /health, con el contrato del TP. Desde la raíz del repo:
+"""API del asistente, con el contrato del TP. Desde la raíz del repo:
 
     make api        (uvicorn backend.api.main:app --port 8000; documentación en http://localhost:8000/docs)
 
-Por ahora /predict responde con el naive RAG; el historial de la conversación lo manda el cliente en
-cada pedido (campo history) y se le pasa al LLM.
+Rutas:
+    POST /predict, GET /health          la versión del RAG elegida con RAG_VERSION (el contrato del TP)
+    POST /v0/predict, GET /v0/health    una versión fija: un prefijo por cada versión de backend/rag/versions.py
+
+El historial de la conversación lo manda el cliente en cada pedido (campo history) y se le pasa al LLM.
 
 Variables de entorno:
     API_KEYS        claves de las aplicaciones cliente, "clave1:cliente1,clave2:cliente2"
     OPENAI_API_KEY  para embeddings y generación
     CHROMA_DIR      carpeta de Chroma (por defecto data/chroma)
     TOP_K           chunks en el contexto (por defecto 5)
+    RAG_VERSION     versión que atienden las rutas de la raíz (por defecto la de DEFAULT_VERSION)
 """
 import logging
 import os
@@ -21,14 +25,11 @@ from pathlib import Path
 from typing import Callable, Literal
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from backend.llm.chat import OpenAIChat
 from backend.log import setup_logging
-from backend.rag.embeddings import OpenAIEmbeddings
-from backend.rag.naive import NaiveRAG
-from backend.rag.retrieval import DenseRetriever
+from backend.rag.versions import DEFAULT_VERSION, VERSIONS, prefix
 
 logger = logging.getLogger(__name__)
 
@@ -75,31 +76,36 @@ def parse_api_keys(value: str) -> dict[str, str]:
     return keys
 
 
-def default_rag() -> NaiveRAG:
-    """Naive RAG con OpenAI y la colección de data/chroma (o CHROMA_DIR)."""
-    api_key = os.environ.get('OPENAI_API_KEY')
-    k = int(os.environ.get('TOP_K', 5))
-    retriever = DenseRetriever(OpenAIEmbeddings('text-embedding-3-small', api_key),
-                               os.environ.get('CHROMA_DIR', 'data/chroma'), k=k)
-    return NaiveRAG(retriever, OpenAIChat('gpt-4.1-mini', api_key, temperature=0), k)
+def default_factories() -> dict[str, Callable]:
+    """Una función por versión que la arma con TOP_K y CHROMA_DIR (se leen al arrancar la app)."""
+    return {name: (lambda build=build: build(int(os.environ.get('TOP_K', 5)), os.environ.get('CHROMA_DIR', 'data/chroma')))
+            for name, build in VERSIONS.items()}
 
 
-def create_app(rag_factory: Callable[[], NaiveRAG] = default_rag, api_keys: dict[str, str] | None = None) -> FastAPI:
-    """Crea la app. Los parámetros permiten inyectar un RAG y claves falsas en los tests.
+def create_app(rag_factories: dict[str, Callable] | None = None, default_version: str | None = None,
+               api_keys: dict[str, str] | None = None) -> FastAPI:
+    """Crea la app. Los parámetros permiten inyectar versiones y claves falsas en los tests.
 
     Args:
-        rag_factory: crea el pipeline al arrancar.
+        rag_factories: versión -> función que la arma al arrancar. Si es None, todas las de VERSIONS.
+        default_version: versión de las rutas de la raíz. Si es None, RAG_VERSION o DEFAULT_VERSION.
         api_keys: claves de los clientes. Si es None, se leen de API_KEYS (fail fast si falta).
 
     Returns:
         La aplicación FastAPI.
     """
+    factories = rag_factories if rag_factories is not None else default_factories()
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         load_dotenv(REPO_ROOT / '.env', override=True)
         app.state.api_keys = api_keys if api_keys is not None else parse_api_keys(os.environ.get('API_KEYS', ''))
-        app.state.rag = rag_factory()
-        logger.info('API lista: %d cliente(s), k=%d', len(app.state.api_keys), app.state.rag.k)
+        app.state.default_version = default_version or os.environ.get('RAG_VERSION', DEFAULT_VERSION)
+        if app.state.default_version not in factories:     # fail fast: una versión mal escrita no arranca
+            raise ValueError(f'RAG_VERSION={app.state.default_version!r} no existe; versiones: {list(factories)}')
+        app.state.rags = {name: factory() for name, factory in factories.items()}
+        logger.info('API lista: %d cliente(s), versiones %s, raíz -> %s', len(app.state.api_keys),
+                    list(app.state.rags), app.state.default_version)
         yield
 
     app = FastAPI(title='MDN JavaScript Guide · asistente', version='0.1.0', lifespan=lifespan)
@@ -112,28 +118,22 @@ def create_app(rag_factory: Callable[[], NaiveRAG] = default_rag, api_keys: dict
                     return client
         raise HTTPException(401, 'Falta la API key o es inválida (encabezado X-API-Key).')
 
-    @app.get('/health')
-    def health():
-        """Liveness: el proceso responde."""
-        return {'status': 'ok'}
-
-    @app.post('/predict', response_model=PredictResponse, response_model_exclude_none=True)
-    def predict(body: PredictRequest, request: Request, client: str = Depends(client_name)):
-        """Responde la pregunta con el RAG, usando el historial que manda el cliente."""
-        # 'def' y no 'async def': las llamadas al modelo son bloqueantes; FastAPI corre esto en un pool de hilos
+    def answer_with(version: str, body: PredictRequest, rags: dict, client: str) -> PredictResponse:
+        """Responde la pregunta con una versión del RAG, usando el historial que manda el cliente."""
         trace_id = uuid.uuid4().hex
-        rag: NaiveRAG = request.app.state.rag
+        rag = rags[version]
         history = [m.model_dump() for m in body.history]
         started = time.perf_counter()
         answer = rag.answer(body.prompt, history=history)
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
-        logger.info('trace_id=%s cliente=%s user=%s historial=%d chunks=%s latencia_ms=%s',
-                    trace_id, client, body.user, len(history), [c.chunk_id for c in answer.chunks], latency_ms)
+        logger.info('trace_id=%s version=%s cliente=%s user=%s historial=%d chunks=%s latencia_ms=%s', trace_id,
+                    version, client, body.user, len(history), [c.chunk_id for c in answer.chunks], latency_ms)
 
         state = None
         if body.debug:   # sin el system prompt ni credenciales
             state = {
                 'route': 'rag',
+                'version': version,
                 'messages': [*history, {'role': 'user', 'content': body.prompt},
                              {'role': 'assistant', 'content': answer.text}],
                 'retrieved_docs': [
@@ -147,6 +147,28 @@ def create_app(rag_factory: Callable[[], NaiveRAG] = default_rag, api_keys: dict
             }
         return PredictResponse(response=answer.text, trace_id=trace_id, state=state)
 
+    def health():
+        """Liveness: el proceso responde."""
+        return {'status': 'ok'}
+
+    def add_routes(router, version: str | None):
+        """GET /health y POST /predict; version None es la de la raíz (RAG_VERSION)."""
+        router.add_api_route('/health', health, methods=['GET'])
+
+        # 'def' y no 'async def': las llamadas al modelo son bloqueantes; FastAPI corre esto en un pool de hilos
+        def predict(body: PredictRequest, request: Request, client: str = Depends(client_name)):
+            """Responde la pregunta con el RAG, usando el historial que manda el cliente."""
+            return answer_with(version or request.app.state.default_version, body, request.app.state.rags, client)
+
+        router.add_api_route('/predict', predict, methods=['POST'], response_model=PredictResponse,
+                             response_model_exclude_none=True,
+                             summary=f'Predict ({version})' if version else 'Predict (RAG_VERSION)')
+
+    add_routes(app, None)
+    for version in factories:
+        router = APIRouter(prefix=f'/{prefix(version)}', tags=[version])
+        add_routes(router, version)
+        app.include_router(router)
     return app
 
 

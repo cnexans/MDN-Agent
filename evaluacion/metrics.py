@@ -33,6 +33,7 @@ def retrieval_metrics(retrieved: list[str], relevant: list[str], k: int) -> dict
     }
 
 
+RAGAS_COLUMNS = ('ragas_faithfulness', 'ragas_answer_relevancy', 'ragas_context_precision', 'ragas_context_recall')
 RETRIEVAL_COLUMNS = ('hit', 'recall', 'precision', 'mrr', 'ndcg', 'doc_hit', 'doc_recall')
 
 
@@ -74,8 +75,9 @@ def summarize(results: pd.DataFrame, by: list[str]) -> pd.DataFrame:
         partial=results['verdict'].eq('partial'),
         incorrect=results['verdict'].eq('incorrect'),
     )
-    metric_cols = [c for c in RETRIEVAL_COLUMNS if c in df]
-    cols = ['correctness', 'correct', 'partial', 'incorrect', 'valid_citations', *metric_cols]
+    metric_cols = [c for c in (*RETRIEVAL_COLUMNS, *RAGAS_COLUMNS) if c in df]
+    judge_cols = [c for c in df if c.startswith('judge:')] + (['judge_agreement'] if 'judge_agreement' in df else [])
+    cols = ['correctness', 'correct', 'partial', 'incorrect', 'valid_citations', *judge_cols, *metric_cols]
     out = df.groupby(by)[cols].mean()
     out.insert(0, 'n', df.groupby(by).size())
     return out.round(3)

@@ -1,9 +1,10 @@
 """Barrido de top-k: mide la recuperación y la calidad de respuesta para varios k y elige el k óptimo.
 
-    python -m evaluacion.topk_sweep                                   # naive, partición calibracion
+    python -m evaluacion.topk_sweep                                   # v0_naive, partición calibracion
     python -m evaluacion.topk_sweep --ks 1 3 5 10 20 --answer-ks 3 5 10
+    python -m evaluacion.topk_sweep --judges openai:gpt-6.1-terra openai:gpt-6.1-sol   # panel de jueces
     python -m evaluacion.topk_sweep --answer-ks                       # solo recuperación (sin LLM)
-    python -m evaluacion.topk_sweep --system naive --partition todas
+    python -m evaluacion.topk_sweep --system v0_naive --partition todas
 
 Dos etapas:
 1. Recuperación: recupera una sola vez el top-max(ks) de cada pregunta y calcula las métricas en cada
@@ -18,7 +19,7 @@ recall a nivel chunk con la misma regla.
 
 Por defecto corre sobre la partición calibracion: el k se elige ahí y se confirma en prueba con
 evaluar.py. Se asume que el ranking de max(ks) contiene al de cada k más chico (vale para la búsqueda
-densa); un sistema nuevo se suma en evaluacion/systems.py.
+densa); una versión nueva del RAG se suma en backend/rag/versions.py.
 
 Guarda en evaluacion/resultados/<fecha>_sweep_<sistema>/: config.json, retrieval.csv (una fila por
 pregunta y k), answers_k<k>.jsonl, summary.json y report.md.
@@ -27,7 +28,6 @@ import argparse
 import hashlib
 import json
 import logging
-import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -36,17 +36,17 @@ from pathlib import Path
 import pandas as pd
 from dotenv import load_dotenv
 
-from backend.llm.chat import OpenAIChat
+from backend.llm.chat import create_chat
 from backend.log import setup_logging
-from evaluacion.evaluar import JUDGE_MODEL, REPO_ROOT, VARIANTS, evaluate_question, git_version
+from evaluacion.evaluar import DEFAULT_JUDGES, REPO_ROOT, VARIANTS, add_judge_columns, evaluate_question, git_version
 from evaluacion.generation.files import write_jsonl
 from evaluacion.metrics import RETRIEVAL_COLUMNS, SCORES, document_metrics, retrieval_metrics, summarize
-from evaluacion.systems import SYSTEMS
+from backend.rag.versions import DEFAULT_VERSION, VERSIONS
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_KS = [1, 2, 3, 5, 8, 10, 15, 20]
-DEFAULT_ANSWER_KS = [3, 5, 8, 10]
+DEFAULT_KS = [1, 2, 3, 5, 8, 10, 15, 20, 30]
+DEFAULT_ANSWER_KS = [3, 5, 8, 10, 15, 20, 30]
 
 
 def retrieval_rows(questions: list[dict], retrieved: list, ks: list[int]) -> pd.DataFrame:
@@ -114,12 +114,14 @@ def pivot(summary: pd.DataFrame, metric: str, by: str) -> pd.DataFrame:
 def parse_args(argv=None):
     """Lee las opciones de la línea de comandos."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--system', choices=list(SYSTEMS), default='naive', help='sistema RAG a barrer')
+    p.add_argument('--system', choices=list(VERSIONS), default=DEFAULT_VERSION, help='versión del RAG a barrer')
     p.add_argument('--dataset', default='evaluacion/dataset.json')
     p.add_argument('--partition', choices=['prueba', 'calibracion', 'todas'], default='calibracion')
     p.add_argument('--ks', type=int, nargs='+', default=DEFAULT_KS, help='cortes para la recuperación')
     p.add_argument('--answer-ks', type=int, nargs='*', default=DEFAULT_ANSWER_KS,
                    help='cortes para generar y juzgar respuestas (vacío: solo recuperación)')
+    p.add_argument('--judges', nargs='+', default=DEFAULT_JUDGES, metavar='PROVEEDOR:MODELO',
+                   help='panel de jueces de las respuestas (ver evaluar.py)')
     p.add_argument('--tolerance', type=float, default=0.01, help='margen para preferir un k más chico')
     p.add_argument('--limit', type=int, default=None, help='usar solo las primeras N preguntas')
     p.add_argument('--workers', type=int, default=8, help='preguntas en paralelo')
@@ -143,7 +145,7 @@ def main(argv=None):
     logger.info('%d preguntas (partición %s), ks %s, respuestas con ks %s', len(questions), args.partition,
                 ks, args.answer_ks)
 
-    rag = SYSTEMS[args.system](max(ks), args.chroma_dir, args.collection)
+    rag = VERSIONS[args.system](max(ks), args.chroma_dir, args.collection)
     started = time.perf_counter()
     retrieved = rag.retriever.retrieve_many([q['pregunta'] for q in questions], max(ks))
     rows = retrieval_rows(questions, retrieved, ks)
@@ -157,14 +159,16 @@ def main(argv=None):
 
     answers, answer_summaries, tokens = {}, [], {}
     if args.answer_ks:
-        judge_llm = OpenAIChat(JUDGE_MODEL, os.environ.get('OPENAI_API_KEY'), temperature=0)
+        judges = [create_chat(spec, temperature=0) for spec in args.judges]
+        judge_tokens = lambda: sum(j.tokens_used for j in judges)
         for k in sorted(args.answer_ks):
-            before = (rag.llm.tokens_used, judge_llm.tokens_used)
+            before = (rag.llm.tokens_used, judge_tokens())
             with ThreadPoolExecutor(args.workers) as pool:
-                results = pd.DataFrame(list(pool.map(lambda qc: evaluate_question(qc[0], qc[1][:k], rag, judge_llm, k),
+                results = pd.DataFrame(list(pool.map(lambda qc: evaluate_question(qc[0], qc[1][:k], rag, judges, k),
                                                      zip(questions, retrieved))))
+            results = add_judge_columns(results.drop(columns='contexts', errors='ignore'), args.judges)
             answers[k] = results
-            tokens[k] = {'generation': rag.llm.tokens_used - before[0], 'judge': judge_llm.tokens_used - before[1]}
+            tokens[k] = {'generation': rag.llm.tokens_used - before[0], 'judge': judge_tokens() - before[1]}
             ok = results[results['error'].isna()] if 'error' in results else results
             answer_summaries.append(summarize(ok, ['tipo']).assign(k=k).set_index('k', append=True)
                                     .reorder_levels(['k', 'tipo']))
@@ -189,8 +193,9 @@ def main(argv=None):
         'embedding_model': system['embedding_model'],
         'generation_model': system['generation_model'],
         'generation_temperature': system['generation_temperature'],
+        'chunker': system.get('chunker'),
         'collection': system['collection'],
-        'judge_model': JUDGE_MODEL if answers else None,
+        'judges': args.judges if answers else None,
         'dataset': args.dataset,
         'dataset_sha256': hashlib.sha256(dataset_bytes).hexdigest(),
         'partition': args.partition,

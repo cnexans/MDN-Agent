@@ -1,12 +1,19 @@
-"""Modelos de chat: texto libre (complete) o salida estructurada (generate, devuelve un objeto pydantic)."""
+"""Modelos de chat: texto libre (complete) o salida estructurada (generate, devuelve un objeto pydantic).
+
+Un adaptador por proveedor (OpenAIChat, BedrockChat); create_chat('proveedor:modelo') elige el que corresponde.
+"""
+import logging
+import os
 import threading
 from abc import ABC, abstractmethod
 from typing import TypeVar
 
-from openai import OpenAI
+from openai import BadRequestError, OpenAI
 from pydantic import BaseModel
 
 T = TypeVar('T', bound=BaseModel)
+
+logger = logging.getLogger(__name__)
 
 
 class ChatModel(ABC):
@@ -14,9 +21,11 @@ class ChatModel(ABC):
 
     Attributes:
         name: nombre del modelo.
+        spec: 'proveedor:modelo' si se creó con create_chat.
         tokens_used: tokens (entrada + salida) consumidos según la API, acumulados entre llamadas.
     """
     name: str
+    spec: str = ''
     tokens_used: int = 0
 
     @abstractmethod
@@ -50,7 +59,7 @@ class ChatModel(ABC):
 class OpenAIChat(ChatModel):
     """Chat de la API de OpenAI con structured outputs."""
 
-    def __init__(self, model: str = 'gpt-4.1-mini', api_key: str | None = None, temperature: float = 0.7):
+    def __init__(self, model: str = 'gpt-6-luna', api_key: str | None = None, temperature: float = 0.7):
         """Crea el modelo sin conectarse todavía a la API.
 
         Args:
@@ -63,6 +72,7 @@ class OpenAIChat(ChatModel):
         self.temperature = temperature
         self._client = None
         self._lock = threading.Lock()  # tokens_used se suma desde varios hilos en la evaluación
+        self._no_temperature = False
 
     @property
     def client(self):
@@ -79,12 +89,8 @@ class OpenAIChat(ChatModel):
         Raises:
             ValueError: si el modelo no devuelve una respuesta válida (por ejemplo, si la rechaza).
         """
-        resp = self.client.chat.completions.parse(
-            model=self.name,
-            temperature=self.temperature,
-            messages=[{'role': 'system', 'content': system}, {'role': 'user', 'content': user}],
-            response_format=schema,
-        )
+        resp = self._call(self.client.chat.completions.parse, response_format=schema,
+                          messages=[{'role': 'system', 'content': system}, {'role': 'user', 'content': user}])
         self._count(resp)
         message = resp.choices[0].message
         if message.parsed is None:
@@ -96,11 +102,114 @@ class OpenAIChat(ChatModel):
         messages = [{'role': 'system', 'content': system}]
         messages += [{'role': m['role'], 'content': m['content']} for m in history or []]
         messages.append({'role': 'user', 'content': user})
-        resp = self.client.chat.completions.create(model=self.name, temperature=self.temperature, messages=messages)
+        resp = self._call(self.client.chat.completions.create, messages=messages)
         self._count(resp)
         return resp.choices[0].message.content or ''
+
+    def _call(self, method, **kwargs):
+        """Llama a la API con la temperatura configurada. Si el modelo no acepta 'temperature' (algunos modelos
+        de razonamiento solo admiten la de por defecto), reintenta sin ella y ya no la manda más."""
+        if self.temperature is not None and not self._no_temperature:
+            try:
+                return method(model=self.name, temperature=self.temperature, **kwargs)
+            except BadRequestError as e:
+                if 'temperature' not in str(e):
+                    raise
+                logger.warning('%s no acepta temperature=%s: se usa la de por defecto del modelo', self.name,
+                               self.temperature)
+                self._no_temperature = True
+        return method(model=self.name, **kwargs)
 
     def _count(self, resp):
         """Suma los tokens de una respuesta de la API a tokens_used."""
         with self._lock:
             self.tokens_used += resp.usage.total_tokens
+
+
+class BedrockChat(ChatModel):
+    """Chat de Amazon Bedrock con la API Converse: un mismo cliente para Claude, Nova, Llama, Mistral...
+
+    La salida estructurada se pide como una herramienta obligatoria cuyo input tiene el JSON schema de la
+    clase pydantic. Las credenciales las toma boto3 (AWS_BEARER_TOKEN_BEDROCK o el perfil de AWS).
+    """
+
+    def __init__(self, model: str, region: str | None = None, temperature: float = 0.7, max_tokens: int = 2048):
+        """Crea el modelo sin conectarse todavía a la API.
+
+        Args:
+            model: id del modelo o perfil de inferencia de Bedrock (por ejemplo global.anthropic.claude-sonnet-4-6).
+            region: región de AWS. Si es None, AWS_REGION o us-east-1.
+            temperature: temperatura de muestreo.
+            max_tokens: tope de tokens de salida.
+        """
+        self.name = model
+        self.region = region
+        self.temperature = temperature
+        self.max_tokens = max_tokens
+        self._client = None
+        self._lock = threading.Lock()
+
+    @property
+    def client(self):
+        """Cliente de bedrock-runtime, creado en el primer uso."""
+        if self._client is None:
+            import boto3
+            self._client = boto3.client('bedrock-runtime', region_name=self.region or os.environ.get('AWS_REGION', 'us-east-1'))
+        return self._client
+
+    def _converse(self, system: str, messages: list[dict], **extra) -> dict:
+        resp = self.client.converse(
+            modelId=self.name, system=[{'text': system}], messages=messages,
+            inferenceConfig={'temperature': self.temperature, 'maxTokens': self.max_tokens}, **extra)
+        with self._lock:
+            self.tokens_used += resp['usage']['totalTokens']
+        return resp
+
+    def generate(self, system: str, user: str, schema: type[T]) -> T:
+        """Genera una respuesta con la forma de schema, forzando una herramienta con ese input.
+
+        Raises:
+            ValueError: si el modelo no usa la herramienta.
+        """
+        tool = {'toolSpec': {'name': 'answer', 'description': 'Return the answer in this structure.',
+                             'inputSchema': {'json': schema.model_json_schema()}}}
+        resp = self._converse(system, [{'role': 'user', 'content': [{'text': user}]}],
+                              toolConfig={'tools': [tool], 'toolChoice': {'tool': {'name': 'answer'}}})
+        for block in resp['output']['message']['content']:
+            if 'toolUse' in block:
+                return schema.model_validate(block['toolUse']['input'])
+        raise ValueError(f'El modelo no devolvió una respuesta estructurada (stopReason={resp.get("stopReason")})')
+
+    def complete(self, system: str, user: str, history: list[dict] | None = None) -> str:
+        """Genera una respuesta en texto libre."""
+        messages = [{'role': m['role'], 'content': [{'text': m['content']}]} for m in history or []]
+        messages.append({'role': 'user', 'content': [{'text': user}]})
+        resp = self._converse(system, messages)
+        return ''.join(b.get('text', '') for b in resp['output']['message']['content'])
+
+
+PROVIDERS = {
+    'openai': lambda model, temperature: OpenAIChat(model, temperature=temperature),
+    'bedrock': lambda model, temperature: BedrockChat(model, temperature=temperature),
+}
+
+
+def create_chat(spec: str, temperature: float = 0) -> ChatModel:
+    """Crea un modelo de chat a partir de 'proveedor:modelo'.
+
+    Args:
+        spec: por ejemplo 'openai:gpt-6.1-terra' o 'bedrock:global.anthropic.claude-sonnet-4-6'.
+        temperature: temperatura de muestreo.
+
+    Returns:
+        El modelo. Su name es el spec completo, para distinguir el mismo modelo en dos proveedores.
+
+    Raises:
+        ValueError: si el spec no tiene proveedor o el proveedor no existe.
+    """
+    provider, sep, model = spec.partition(':')
+    if not sep or not model or provider not in PROVIDERS:
+        raise ValueError(f'Modelo {spec!r} inválido: use "proveedor:modelo" con proveedor en {list(PROVIDERS)}')
+    chat = PROVIDERS[provider](model, temperature)
+    chat.spec = spec
+    return chat

@@ -12,6 +12,8 @@ tiktoken
 chromadb
 streamlit
 matplotlib
+ragas
+langchain-openai
 fastapi
 uvicorn
 httpx

@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 
 from backend.llm.chat import ChatModel
-from backend.rag.retrieval.dense import Chunk, DenseRetriever
+from backend.rag.retrieval.dense import Chunk, DenseRetriever, filter_by_score
 
 SYSTEM = """You answer questions about the MDN JavaScript Guide using only the numbered context below the question.
 - Cite the context you use with its number in square brackets, for example [1] or [2][3].
@@ -57,32 +57,38 @@ def build_prompt(question: str, chunks: list[Chunk]) -> str:
         f'[{i}] {c.title}' + (f' > {c.heading}' if c.heading else '') + f'\n{c.text.strip()}'
         for i, c in enumerate(chunks, start=1)
     )
-    return f'Question: {question}\n\nContext:\n{context}'
+    return f'Question: {question}\n\nContext:\n{context or "(no relevant documentation was found)"}'
 
 
 class NaiveRAG:
-    """Recupera y genera en un solo paso."""
+    """v0: recupera y genera en un solo paso."""
+    name = 'v0_naive'
 
-    def __init__(self, retriever: DenseRetriever, llm: ChatModel, k: int = 5):
+    def __init__(self, retriever: DenseRetriever, llm: ChatModel, k: int = 5, min_score: float | None = None):
         """Arma el pipeline.
 
         Args:
             retriever: recuperador de chunks.
             llm: modelo que redacta la respuesta.
             k: chunks que se ponen en el contexto.
+            min_score: umbral de relevancia: se descartan los chunks con similitud menor. Si no queda
+                ninguno, el modelo recibe el contexto vacío y debe decir que la documentación no lo cubre.
         """
         self.retriever = retriever
         self.llm = llm
         self.k = k
+        self.min_score = min_score
 
     def describe(self) -> dict:
         """Configuración y consumo del sistema, para guardar junto con los resultados de una evaluación."""
         return {
-            'system': 'naive',
+            'system': self.name,
             'k': self.k,
+            'min_score': self.min_score,
             'embedding_model': self.retriever.model.name,
             'generation_model': self.llm.name,
             'generation_temperature': getattr(self.llm, 'temperature', None),
+            'chunker': getattr(self, 'chunker', None),
             'collection': self.retriever.collection_name,
             'tokens': {'embeddings': self.retriever.model.tokens_used, 'generation': self.llm.tokens_used},
         }
@@ -100,6 +106,6 @@ class NaiveRAG:
             La respuesta con los chunks usados y el prompt.
         """
         if chunks is None:
-            chunks = self.retriever.retrieve(question, self.k)
+            chunks = filter_by_score(self.retriever.retrieve(question, self.k), self.min_score)
         prompt = build_prompt(question, chunks)
         return Answer(question, self.llm.complete(SYSTEM, prompt, history), chunks, prompt)

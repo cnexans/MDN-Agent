@@ -50,7 +50,7 @@ class DenseRetriever:
         Args:
             embedding_model: el mismo modelo con el que se ingestó la colección.
             persist_dir: carpeta de Chroma.
-            collection_name: colección. Si es None, la que usa el Ingestor para ese modelo.
+            collection_name: colección. Si es None, la del chunking por defecto para ese modelo.
             k: cantidad de chunks a devolver por defecto.
         """
         self.model = embedding_model
@@ -121,3 +121,16 @@ def to_chunk(chunk_id: str, text: str, metadata: dict, distance: float) -> Chunk
         doc_id=metadata.get('doc_id', ''), title=metadata.get('title', ''),
         heading=metadata.get('heading', ''), slug=metadata.get('slug', ''), metadata=metadata,
     )
+
+
+def filter_by_score(chunks: list[Chunk], min_score: float | None) -> list[Chunk]:
+    """Descarta los chunks con similitud menor a min_score (umbral de relevancia).
+
+    Args:
+        chunks: chunks recuperados, en orden.
+        min_score: umbral de similitud coseno. None o 0 no filtra.
+
+    Returns:
+        Los chunks que pasan el umbral, en el mismo orden (puede quedar vacía).
+    """
+    return [c for c in chunks if not min_score or c.score >= min_score]

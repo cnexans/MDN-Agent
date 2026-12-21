@@ -8,9 +8,10 @@ from chromadb.config import Settings
 
 from backend.llm.chat import ChatModel
 from backend.rag.embeddings import EmbeddingModel
-from backend.rag.naive import Answer, NaiveRAG, build_prompt
+from backend.rag.v0_naive import Answer, NaiveRAG, build_prompt
 from backend.rag.retrieval import Chunk, DenseRetriever
-from evaluacion import evaluar, systems
+from backend.rag import versions
+from evaluacion import evaluar
 from evaluacion.metrics import retrieval_metrics, summarize
 
 
@@ -28,6 +29,9 @@ class EchoLLM(ChatModel):
     """Responde citando el primer chunk; el juez dice 'correct' si la respuesta menciona la esperada."""
     name = 'echo'
 
+    def __init__(self, spec='fake:echo'):
+        self.spec = spec
+
     def complete(self, system, user, history=None):
         self.history = history
         return 'Answer based on the context [1].'
@@ -41,7 +45,7 @@ class EchoLLM(ChatModel):
 def chroma(tmp_path):
     """Colección con un chunk por palabra clave, como la que arma el Ingestor."""
     client = chromadb.PersistentClient(path=str(tmp_path / 'db'), settings=Settings(anonymized_telemetry=False))
-    col = client.create_collection('mdn_axis-model', metadata={'hnsw:space': 'cosine'})
+    col = client.create_collection('mdn_v0_headings_axis-model', metadata={'hnsw:space': 'cosine'})
     texts = ['Closures capture variables.', 'A promise represents a value.', 'A class is a template.']
     ids = ['guide/closures#001', 'guide/promises#001', 'guide/classes#001']
     col.add(ids=ids, documents=texts, embeddings=AxisEmbeddings().embed(texts),
@@ -132,11 +136,11 @@ def test_evaluar_end_to_end(chroma, tmp_path, monkeypatch):
          'respuesta_esperada': 'r', 'chunk_ids': ['guide/classes#001']},
     ]
     (tmp_path / 'dataset.json').write_text(json.dumps(dataset))
-    monkeypatch.setitem(systems.SYSTEMS, 'naive', lambda k, chroma_dir, collection: NaiveRAG(
+    monkeypatch.setitem(versions.VERSIONS, 'v0_naive', lambda k, chroma_dir, collection: NaiveRAG(
         DenseRetriever(AxisEmbeddings(), chroma_dir, collection, k), EchoLLM(), k))
-    monkeypatch.setattr(evaluar, 'OpenAIChat', lambda *a, **kw: EchoLLM())
-    evaluar.main(['--dataset', str(tmp_path / 'dataset.json'), '--chroma-dir', str(chroma), '--k', '1',
-                  '--collection', 'mdn_axis-model', '--results', str(tmp_path / 'res'), '--workers', '2'])
+    monkeypatch.setattr(evaluar, 'create_chat', lambda spec, **kw: EchoLLM(spec))
+    evaluar.main(['--system', 'v0_naive', '--dataset', str(tmp_path / 'dataset.json'), '--chroma-dir', str(chroma), '--k', '1',
+                  '--collection', 'mdn_v0_headings_axis-model', '--results', str(tmp_path / 'res'), '--workers', '2'])
 
     (run,) = (tmp_path / 'res').iterdir()
     rows = [json.loads(line) for line in (run / 'answers.jsonl').read_text().splitlines()]
@@ -147,7 +151,10 @@ def test_evaluar_end_to_end(chroma, tmp_path, monkeypatch):
     assert rows[2]['hit'] is None
     config = json.loads((run / 'config.json').read_text())
     assert config['questions'] == 3 and config['k'] == 1 and config['errors'] == 0
-    assert config['system'] == 'naive' and config['tokens']['generation'] == 0
+    assert config['system'] == 'v0_naive' and config['tokens']['generation'] == 0
+    assert config['judges'] == ['openai:gpt-6.1-terra'] and config['ragas'] is None
+    assert rows[0]['verdicts'] == {'openai:gpt-6.1-terra': 'correct'} and rows[0]['judge_agreement']
+    assert 'contexts' not in rows[0]                                          # los textos no se guardan
     summary = json.loads((run / 'summary.json').read_text())
     assert {r['tipo'] for r in summary['by_type']} == {'single_chunk', 'fuera_de_dominio'}
     assert next(r for r in summary['by_type'] if r['tipo'] == 'fuera_de_dominio')['hit'] is None
@@ -174,11 +181,11 @@ def test_topk_sweep_end_to_end(chroma, tmp_path, monkeypatch):
          'chunk_ids': ['guide/classes#001']},
     ]
     (tmp_path / 'dataset.json').write_text(json.dumps(dataset))
-    monkeypatch.setitem(systems.SYSTEMS, 'naive', lambda k, chroma_dir, collection: NaiveRAG(
+    monkeypatch.setitem(versions.VERSIONS, 'v0_naive', lambda k, chroma_dir, collection: NaiveRAG(
         DenseRetriever(AxisEmbeddings(), chroma_dir, collection, k), EchoLLM(), k))
-    monkeypatch.setattr(topk_sweep, 'OpenAIChat', lambda *a, **kw: EchoLLM())
-    config = topk_sweep.main(['--dataset', str(tmp_path / 'dataset.json'), '--chroma-dir', str(chroma),
-                              '--collection', 'mdn_axis-model', '--results', str(tmp_path / 'res'),
+    monkeypatch.setattr(topk_sweep, 'create_chat', lambda spec, **kw: EchoLLM(spec))
+    config = topk_sweep.main(['--system', 'v0_naive', '--dataset', str(tmp_path / 'dataset.json'), '--chroma-dir', str(chroma),
+                              '--collection', 'mdn_v0_headings_axis-model', '--results', str(tmp_path / 'res'),
                               '--ks', '1', '3', '--answer-ks', '1', '2', '--workers', '2'])
     (run,) = (tmp_path / 'res').iterdir()
     retrieval = pd.read_csv(run / 'retrieval.csv')
@@ -191,7 +198,105 @@ def test_topk_sweep_end_to_end(chroma, tmp_path, monkeypatch):
     assert '**k óptimo: 1**' in report and 'titulo' in report
 
     from evaluacion import plots
-    written = plots.main(['--dataset', str(tmp_path / 'dataset.json'), '--results', str(tmp_path / 'res'),
+    written = plots.main(['--system', 'v0_naive', '--dataset', str(tmp_path / 'dataset.json'), '--results', str(tmp_path / 'res'),
                           '--out', str(tmp_path / 'fig')])
     assert sorted(p.name for p in written) == ['correctness_at_k.png', 'recall_at_k.png']   # sin corridas para comparar
     assert all(p.stat().st_size > 0 for p in written)
+
+
+# --- panel de jueces -------------------------------------------------------
+
+class FixedJudge(ChatModel):
+    """Juez que siempre da el mismo veredicto (o falla)."""
+    name = 'fixed'
+
+    def __init__(self, spec, verdict):
+        self.spec, self.verdict = spec, verdict
+
+    def generate(self, system, user, schema):
+        if self.verdict is None:
+            raise RuntimeError('caído')
+        return schema(reason=self.spec, verdict=self.verdict)
+
+
+@pytest.mark.parametrize('verdicts, expected', [
+    (['correct'], 'correct'),
+    (['correct', 'incorrect'], 'incorrect'),            # empate: el más severo
+    (['correct', 'partial'], 'partial'),
+    (['correct', 'correct', 'incorrect'], 'correct'),   # mayoría
+    (['correct', 'partial', 'incorrect'], 'partial'),
+])
+def test_aggregate_is_conservative_median(verdicts, expected):
+    assert evaluar.aggregate(verdicts) == expected
+
+
+def test_evaluate_question_with_judge_panel(chroma):
+    rag = NaiveRAG(DenseRetriever(AxisEmbeddings(), str(chroma), 'mdn_v0_headings_axis-model', 1), EchoLLM(), 1)
+    q = {'id': 'q', 'tipo': 'single_chunk', 'particion': 'prueba', 'pregunta': 'closure?', 'respuesta_esperada': 'r',
+         'chunk_ids': ['guide/closures#001']}
+    chunks = rag.retriever.retrieve(q['pregunta'], 1)
+    judges = [FixedJudge('a:1', 'correct'), FixedJudge('b:2', 'partial'), FixedJudge('c:3', None)]
+    row = evaluar.evaluate_question(q, chunks, rag, judges, 1)
+    assert row['verdicts'] == {'a:1': 'correct', 'b:2': 'partial', 'c:3': None}
+    assert row['verdict'] == 'partial' and not row['judge_agreement'] and 'error' not in row
+    assert row['reasons']['c:3'].startswith('RuntimeError')
+    row = evaluar.evaluate_question(q, chunks, rag, [FixedJudge('c:3', None)], 1)
+    assert 'ningún juez' in row['error']
+
+
+def test_judge_columns_and_summary():
+    results = pd.DataFrame([
+        {'tipo': 't', 'verdict': 'partial', 'valid_citations': True, 'judge_agreement': False,
+         'verdicts': {'a:1': 'correct', 'b:2': 'partial'}, 'ragas_faithfulness': 0.5},
+        {'tipo': 't', 'verdict': 'correct', 'valid_citations': True, 'judge_agreement': True,
+         'verdicts': {'a:1': 'correct', 'b:2': 'correct'}, 'ragas_faithfulness': 1.0},
+    ])
+    with_error = pd.concat([results, pd.DataFrame([{'tipo': 't', 'error': 'RateLimitError'}])], ignore_index=True)
+    assert evaluar.add_judge_columns(with_error, ['a:1', 'b:2'])['judge:a:1'].tolist()[:2] == [1.0, 1.0]
+    out = summarize(evaluar.add_judge_columns(results, ['a:1', 'b:2']), ['tipo'])
+    assert out.loc['t', 'judge:a:1'] == 1.0 and out.loc['t', 'judge:b:2'] == 0.75
+    assert out.loc['t', 'judge_agreement'] == 0.5 and out.loc['t', 'ragas_faithfulness'] == 0.75
+
+
+# --- umbral de relevancia --------------------------------------------------
+
+def test_filter_by_score_and_empty_context():
+    from backend.rag.retrieval import filter_by_score
+    chunks = [Chunk('a#1', 'x', 0.6), Chunk('b#1', 'y', 0.3)]
+    assert [c.chunk_id for c in filter_by_score(chunks, 0.4)] == ['a#1']
+    assert filter_by_score(chunks, None) == chunks and filter_by_score(chunks, 0) == chunks
+    assert filter_by_score(chunks, 0.9) == []
+    assert build_prompt('q', []).endswith('Context:\n(no relevant documentation was found)')
+
+
+def test_naive_rag_applies_min_score_when_retrieving(chroma):
+    retriever = DenseRetriever(AxisEmbeddings(), str(chroma), 'mdn_v0_headings_axis-model', 3)
+    rag = NaiveRAG(retriever, EchoLLM(), k=3, min_score=0.9)
+    answer = rag.answer('closure?')
+    assert [c.chunk_id for c in answer.chunks] == ['guide/closures#001']        # los otros dos no pasan
+    assert rag.describe()['min_score'] == 0.9
+    assert rag.answer('hola').chunks == []                                      # nada relevante: contexto vacío
+
+
+def test_threshold_sweep_end_to_end(chroma, tmp_path, monkeypatch):
+    from evaluacion import threshold_sweep
+    dataset = [
+        {'id': 'c-1', 'tipo': 'single_chunk', 'particion': 'calibracion', 'pregunta': 'closure?',
+         'respuesta_esperada': 'r', 'chunk_ids': ['guide/closures#001']},
+        {'id': 'f-1', 'tipo': 'fuera_de_dominio', 'particion': 'calibracion', 'categoria': 'saludos',
+         'pregunta': 'hola', 'respuesta_esperada': 's'},
+    ]
+    (tmp_path / 'dataset.json').write_text(json.dumps(dataset))
+    monkeypatch.setitem(versions.VERSIONS, 'v0_naive', lambda k, chroma_dir, collection: NaiveRAG(
+        DenseRetriever(AxisEmbeddings(), chroma_dir, collection, k), EchoLLM(), k))
+    monkeypatch.setattr(threshold_sweep, 'create_chat', lambda spec, **kw: EchoLLM(spec))
+    config = threshold_sweep.main(['--system', 'v0_naive', '--dataset', str(tmp_path / 'dataset.json'), '--chroma-dir', str(chroma),
+                                   '--collection', 'mdn_v0_headings_axis-model', '--results', str(tmp_path / 'res'),
+                                   '--k', '2', '--thresholds', '0', '0.9', '--answer-thresholds', '0', '0.9'])
+    (run,) = (tmp_path / 'res').iterdir()
+    gating = pd.read_csv(run / 'gating.csv').set_index('threshold')
+    assert gating.loc[0.0, 'correct_rejection'] == 0 and gating.loc[0.9, 'correct_rejection'] == 1
+    assert gating.loc[0.9, 'false_rejection'] == 0 and gating.loc[0.9, 'recall'] == 1
+    assert (run / 'answers_t0.9.jsonl').exists() and config['criterion'] == 'correctness'
+    assert config['best_threshold'] == 0.0            # el juez falso no cambia: gana el umbral más bajo
+    assert '**Umbral elegido: 0**' in (run / 'report.md').read_text()

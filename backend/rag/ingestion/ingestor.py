@@ -7,6 +7,7 @@ import chromadb
 import pandas as pd
 from chromadb.config import Settings
 
+from backend.rag.chunking.versions import DEFAULT_CHUNKER
 from backend.rag.embeddings import EmbeddingModel
 
 METADATA_FIELDS = [
@@ -38,16 +39,17 @@ def chunk_metadata(row: dict) -> dict:
     return meta
 
 
-def default_collection_name(model_name: str) -> str:
-    """Nombre de la colección de un modelo: 'mdn_<modelo>', con los caracteres no válidos como '_'.
+def default_collection_name(model_name: str, chunker: str = DEFAULT_CHUNKER) -> str:
+    """Nombre de la colección: 'mdn_<chunking>_<modelo>', con los caracteres no válidos como '_'.
 
     Args:
         model_name: nombre del modelo de embeddings.
+        chunker: versión del chunking (ver backend/rag/chunking/versions.py).
 
     Returns:
         El nombre de la colección.
     """
-    return 'mdn_' + re.sub(r'[^a-zA-Z0-9._-]', '_', model_name)
+    return re.sub(r'[^a-zA-Z0-9._-]', '_', f'mdn_{chunker}_{model_name}')
 
 
 class Ingestor:

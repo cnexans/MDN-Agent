@@ -1,7 +1,7 @@
 {
   "date": "2026-12-20T08:42:16",
   "version": "abce21b0-dirty",
-  "system": "naive",
+  "system": "v0_naive",
   "embedding_model": "text-embedding-3-small",
   "generation_model": "gpt-4.1-mini",
   "generation_temperature": 0,

@@ -1,6 +1,6 @@
 PYTHON ?= .venv/bin/python
 
-.PHONY: install test rag generate-eval eval sweep plots dev-ui api start
+.PHONY: install test rag generate-eval eval sweep plots dev-ui corpus-ui eval-ui api start
 
 install:            ## crea el entorno virtual e instala dependencias
 	test -d .venv || python3 -m venv .venv
@@ -13,9 +13,9 @@ test:               ## corre los tests unitarios
 #
 #   make rag                                        # todos los pasos: chunks + ingesta
 #   make rag ARGS="--dry-run"                       # solo métricas: no escribe nada ni llama a la API
-#   make rag ARGS="--step chunk"                    # solo genera data/chunks/chunks.csv
+#   make rag ARGS="--step chunk"                    # solo genera data/chunks/<chunker>/chunks.csv
 #   make rag ARGS="--step ingest"                   # solo carga Chroma a partir del CSV
-#   make rag ARGS="--step chunk --tags h2"          # chunks cortando solo por h2
+#   make rag ARGS="--chunker v0_headings"           # versión del chunking (ver backend/rag/chunking/versions.py)
 #   make rag ARGS="--step ingest --batch-size 50"   # lotes más chicos al modelo de embeddings
 #   make rag ARGS="--embedding-model openai"        # modelo de embeddings (ver EMBEDDING_MODELS)
 #   make rag ARGS="--csv otro.csv --chroma-dir otra_db --collection prueba"
@@ -48,6 +48,8 @@ generate-eval:
 #   make eval                                         # partición prueba, k=5
 #   make eval ARGS="--limit 20"                       # prueba rápida
 #   make eval ARGS="--partition todas --k 10 --name naive_k10"
+#   make eval ARGS="--judges openai:gpt-6.1-terra openai:gpt-6.1-sol bedrock:global.anthropic.claude-sonnet-4-6"   # panel de jueces
+#   make eval ARGS="--ragas openai:gpt-6.1-terra"     # suma las métricas de RAGAS
 #   make eval ARGS="--help"                           # todas las opciones
 eval:
 	$(PYTHON) -m evaluacion.evaluar $(ARGS)
@@ -55,15 +57,15 @@ eval:
 # Barrido de top-k sobre la partición calibracion: recuperación para varios k (sin LLM) y respuestas
 # juzgadas para algunos; elige el k óptimo y escribe report.md en evaluacion/resultados/<fecha>_sweep_<sistema>/.
 #
-#   make sweep                                        # naive, ks 1..20, respuestas con k 3 5 8 10
+#   make sweep                                        # v0_naive, ks 1..30, respuestas con k 3 5 8 10 15 20 30
 #   make sweep ARGS="--answer-ks"                     # solo recuperación
-#   make sweep ARGS="--system naive --ks 1 5 10 20 --answer-ks 5 10"
+#   make sweep ARGS="--system v0_naive --ks 1 5 10 20 --answer-ks 5 10"
 sweep:
 	$(PYTHON) -m evaluacion.topk_sweep $(ARGS)
 
 # Gráficos (PNG en evaluacion/figures/) a partir de los barridos y corridas ya guardados; no llama a modelos.
 #
-#   make plots                                        # naive, resultados sobre el dataset actual
+#   make plots                                        # v0_naive, resultados sobre el dataset actual
 #   make plots ARGS="--compare evaluacion/resultados/<k5> evaluacion/resultados/<k15>"
 plots:
 	$(PYTHON) -m evaluacion.plots $(ARGS)
@@ -71,6 +73,14 @@ plots:
 # UI de desarrollo (Streamlit, :8502): pregunta, respuesta, chunks recuperados con puntaje y prompt.
 dev-ui:
 	PYTHONPATH=. $(PYTHON) -m streamlit run frontend/dev_ui.py --server.port 8502 --browser.gatherUsageStats false $(ARGS)
+
+# Explorador del corpus de MDN y de los chunks de cada versión del chunking (Streamlit, :8503).
+corpus-ui:
+	PYTHONPATH=. $(PYTHON) -m streamlit run frontend/corpus_ui.py --server.port 8503 --browser.gatherUsageStats false $(ARGS)
+
+# Explorador del dataset de evaluación (Streamlit, :8504).
+eval-ui:
+	PYTHONPATH=. $(PYTHON) -m streamlit run frontend/eval_ui.py --server.port 8504 --browser.gatherUsageStats false $(ARGS)
 
 # API (FastAPI) con POST /predict y GET /health; documentación en http://localhost:8000/docs
 api:

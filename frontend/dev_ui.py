@@ -10,7 +10,7 @@ from dotenv import load_dotenv
 
 from backend.llm.chat import OpenAIChat
 from backend.rag.embeddings import OpenAIEmbeddings
-from backend.rag.naive import SYSTEM, NaiveRAG
+from backend.rag.v0_naive import SYSTEM, NaiveRAG
 from backend.rag.retrieval import DenseRetriever
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +24,7 @@ def get_rag(chroma_dir: str) -> NaiveRAG:
     """Arma el naive RAG una sola vez por carpeta de Chroma."""
     api_key = os.environ.get('OPENAI_API_KEY')
     retriever = DenseRetriever(OpenAIEmbeddings('text-embedding-3-small', api_key), chroma_dir)
-    return NaiveRAG(retriever, OpenAIChat('gpt-4.1-mini', api_key, temperature=0))
+    return NaiveRAG(retriever, OpenAIChat('gpt-6-luna', api_key, temperature=0))
 
 
 with st.sidebar:

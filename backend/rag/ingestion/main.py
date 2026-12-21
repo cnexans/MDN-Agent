@@ -4,6 +4,9 @@
     python -m backend.rag.ingestion.main --step chunk       # solo el CSV de chunks
     python -m backend.rag.ingestion.main --step ingest      # solo Chroma, a partir del CSV
     python -m backend.rag.ingestion.main --dry-run          # calcula y muestra métricas, sin escribir nada ni llamar a la API
+    python -m backend.rag.ingestion.main --chunker v0_headings   # versión del chunking (backend/rag/chunking/versions.py)
+
+Cada versión del chunking escribe su CSV en data/chunks/<versión>/chunks.csv y su colección mdn_<versión>_<modelo>.
 """
 import argparse
 import logging
@@ -14,10 +17,10 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from backend.log import setup_logging
-from backend.rag.ingestion.dataset import (add_token_counts, chunk, enrich_dataset, load_dataset, read_chunks_csv,
-                                 to_csv_frame)
+from backend.rag.chunking.versions import CHUNKERS, DEFAULT_CHUNKER, csv_path
 from backend.rag.embeddings import EmbeddingModel, OpenAIEmbeddings
-from backend.rag.ingestion.ingestor import Ingestor
+from backend.rag.ingestion.dataset import add_token_counts, enrich_dataset, load_dataset, read_chunks_csv, to_csv_frame
+from backend.rag.ingestion.ingestor import Ingestor, default_collection_name
 from backend.rag.ingestion.metrics import chunk_metrics, format_metrics, tiktoken_counter
 
 logger = logging.getLogger(__name__)
@@ -47,13 +50,15 @@ def parse_args(argv=None):
     p.add_argument('--dry-run', action='store_true', help='no escribe archivos ni llama al modelo de embeddings')
     p.add_argument('--pattern', default=DEFAULT_PATTERN,
                    help="archivos del corpus (por defecto la JavaScript Guide; todo MDN: './files/**/*.md')")
-    p.add_argument('--tags', nargs='+', default=['h2', 'h3'], help='encabezados que cortan chunks')
-    p.add_argument('--csv', default='data/chunks/chunks.csv')
+    p.add_argument('--chunker', choices=list(CHUNKERS), default=DEFAULT_CHUNKER, help='versión del chunking')
+    p.add_argument('--csv', default=None, help='por defecto: data/chunks/<chunker>/chunks.csv')
     p.add_argument('--chroma-dir', default='data/chroma')
-    p.add_argument('--collection', default=None, help='por defecto: mdn_<modelo>')
+    p.add_argument('--collection', default=None, help='por defecto: mdn_<chunker>_<modelo>')
     p.add_argument('--embedding-model', choices=list(EMBEDDING_MODELS), default='openai')
     p.add_argument('--batch-size', type=int, default=100)
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    args.csv = args.csv or str(csv_path(args.chunker))
+    return args
 
 
 def run_chunk(args, count_tokens, max_input_tokens):
@@ -70,7 +75,7 @@ def run_chunk(args, count_tokens, max_input_tokens):
     chunks = (
         load_dataset(args.pattern)
         .pipe(enrich_dataset)
-        .pipe(chunk, tags=args.tags)
+        .pipe(CHUNKERS[args.chunker])
         .pipe(add_token_counts, count_tokens)
         .pipe(to_csv_frame)
     )
@@ -100,7 +105,8 @@ def run_ingest(args, chunks, embedding_model: EmbeddingModel):
         if n % 50 == 0 or n == total:
             logger.info('lote %d/%d', n, total)
 
-    ingestor = Ingestor(embedding_model, args.chroma_dir, args.collection, batch_size=args.batch_size,
+    collection = args.collection or default_collection_name(embedding_model.name, args.chunker)
+    ingestor = Ingestor(embedding_model, args.chroma_dir, collection, batch_size=args.batch_size,
                         progress=progress)
     stats = ingestor.run(chunks, dry_run=args.dry_run)
     logger.info('%s', format_metrics('ingest' + (' (dry run)' if args.dry_run else ''), stats))

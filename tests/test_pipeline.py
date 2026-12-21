@@ -7,7 +7,8 @@ import pytest
 from chromadb.config import Settings
 
 from backend.rag.ingestion import main
-from backend.rag.ingestion.dataset import add_token_counts, chunk, enrich_dataset, load_dataset, read_chunks_csv, to_csv_frame
+from backend.rag.chunking.v0_headings import chunk
+from backend.rag.ingestion.dataset import add_token_counts, enrich_dataset, load_dataset, read_chunks_csv, to_csv_frame
 from backend.rag.embeddings import EmbeddingModel, OpenAIEmbeddings
 from backend.rag.ingestion.ingestor import Ingestor, chunk_metadata
 from backend.rag.ingestion.metrics import chunk_metrics
@@ -81,11 +82,11 @@ def test_ingestor_writes_chunks_with_metadata(corpus, tmp_path):
     model = FakeEmbeddings()
     stats = Ingestor(model, tmp_path / 'chroma').run(frame)
 
-    assert stats['collection'] == 'mdn_fake-model'
+    assert stats['collection'] == 'mdn_v0_headings_fake-model'
     assert stats['collection_count'] == len(frame)
     assert stats['api_tokens_used'] == model.tokens_used > 0
     assert stats['duration_s'] >= stats['embedding_s'] >= 0
-    collection = open_collection(tmp_path / 'chroma', 'mdn_fake-model')
+    collection = open_collection(tmp_path / 'chroma', 'mdn_v0_headings_fake-model')
     got = collection.get(ids=['web/css/color#000'], include=['metadatas', 'documents'])
     meta = got['metadatas'][0]
     assert meta['slug'] == 'Web/CSS/color' and meta['chunk_id'] == 0
@@ -192,8 +193,17 @@ def test_main_steps_separately(corpus, tmp_path, monkeypatch):
     assert (tmp_path / 'c.csv').exists() and not (tmp_path / 'db').exists()
 
     main.main(['--step', 'ingest', *args], count_tokens=count_words)
-    assert open_collection(tmp_path / 'db', 'mdn_fake-model').count() == 7
+    assert open_collection(tmp_path / 'db', 'mdn_v0_headings_fake-model').count() == 7
 
 
 def test_default_corpus_is_javascript_guide():
     assert main.parse_args([]).pattern == './files/en-us/web/javascript/guide/**/*.md'
+
+
+def test_chunker_versions_have_their_own_csv_and_collection():
+    from backend.rag.chunking.versions import CHUNKERS, DEFAULT_CHUNKER, csv_path
+    from backend.rag.ingestion.ingestor import default_collection_name
+    assert DEFAULT_CHUNKER in CHUNKERS
+    assert str(csv_path('v0_headings')) == 'data/chunks/v0_headings/chunks.csv'
+    assert default_collection_name('text-embedding-3-small', 'v0_headings') == 'mdn_v0_headings_text-embedding-3-small'
+    assert default_collection_name('a/b model', 'v9_x') == 'mdn_v9_x_a_b_model'

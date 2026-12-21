@@ -1,9 +1,8 @@
 import pandas as pd
 import pytest
 
+from backend.rag.chunking.v0_headings import chunk, chunks_by_tags
 from backend.rag.ingestion.dataset import (
-    chunk,
-    chunks_by_tags,
     clean_content,
     enrich_dataset,
     get_file_id,

@@ -1,13 +1,21 @@
 """Evalúa el RAG sobre evaluacion/dataset.json y guarda la corrida en evaluacion/resultados/. Desde la raíz:
 
-    python -m evaluacion.evaluar                        # partición prueba, naive RAG, k=5
+    python -m evaluacion.evaluar                        # partición prueba, v0_naive, k=5
     python -m evaluacion.evaluar --partition todas --k 10
     python -m evaluacion.evaluar --limit 20             # prueba rápida con 20 preguntas
-    python -m evaluacion.evaluar --system naive         # sistema a evaluar (ver evaluacion/systems.py)
+    python -m evaluacion.evaluar --system v0_naive      # versión a evaluar (ver backend/rag/versions.py)
+    python -m evaluacion.evaluar --judges openai:gpt-6.1-terra openai:gpt-6.1-sol bedrock:global.anthropic.claude-sonnet-4-6
+    python -m evaluacion.evaluar --ragas openai:gpt-6.1-terra # suma las métricas de RAGAS
+    python -m evaluacion.evaluar --k 15 --min-score 0.4 # umbral de relevancia (ver threshold_sweep.py)
 
-Por cada pregunta: recupera los top-k chunks, genera la respuesta y un LLM juez la compara con la
-respuesta esperada (correct / partial / incorrect). Calcula la corrección (todas las preguntas),
-las métricas de recuperación (single_chunk y multi_chunk) y la validez de las citas.
+Por cada pregunta: recupera los top-k chunks, genera la respuesta y un panel de LLM jueces la compara
+con la respuesta esperada (correct / partial / incorrect). Calcula la corrección (todas las preguntas),
+las métricas de recuperación (single_chunk y multi_chunk), la validez de las citas y, con --ragas, las
+métricas de RAGAS (ver evaluacion/ragas_metrics.py).
+
+Los modelos se dan como "proveedor:modelo" (ver create_chat en backend/llm/chat.py). Con varios
+jueces, el veredicto de la pregunta es la mediana de sus puntajes (correct=1, partial=0,5,
+incorrect=0), redondeada hacia abajo si hay empate: dos jueces que no coinciden dan el más severo.
 
 Por ahora llama al módulo RAG directamente; cuando exista el grafo, evaluar.py tiene que ir contra la API.
 """
@@ -15,7 +23,6 @@ import argparse
 import hashlib
 import json
 import logging
-import os
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -27,17 +34,19 @@ import pandas as pd
 from dotenv import load_dotenv
 from pydantic import BaseModel
 
-from backend.llm.chat import ChatModel, OpenAIChat
+from backend.llm.chat import ChatModel, create_chat
 from backend.log import setup_logging
+from backend.rag.retrieval import filter_by_score
+from backend.rag.versions import DEFAULT_VERSION, VERSIONS
 from evaluacion.generation.files import write_jsonl
-from evaluacion.metrics import document_metrics, retrieval_metrics, summarize
-from evaluacion.systems import SYSTEMS
+from evaluacion.metrics import SCORES, document_metrics, retrieval_metrics, summarize
 
 logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-JUDGE_MODEL = 'gpt-4.1'          # distinto del que genera, para no juzgar sus propias respuestas
+DEFAULT_JUDGES = ['openai:gpt-6.1-terra']  # distinto del que genera, para no juzgar sus propias respuestas
+RAGAS_EMBEDDINGS = 'text-embedding-3-small'
 
 # 'variacion' del dataset -> nombre corto de la variante en los resultados
 VARIANTS = {'errores_ortograficos': 'typo'}
@@ -80,14 +89,28 @@ def judge(llm: ChatModel, question: str, expected: str, answer: str) -> Verdict:
     return llm.generate(JUDGE_SYSTEM, prompt, Verdict)
 
 
-def evaluate_question(q: dict, chunks, rag, judge_llm: ChatModel, k: int) -> dict:
+def aggregate(verdicts: list[str]) -> str:
+    """Veredicto del panel: la mediana de los puntajes, la más baja si hay empate entre dos.
+
+    Args:
+        verdicts: veredicto de cada juez que respondió.
+
+    Returns:
+        correct, partial o incorrect.
+    """
+    scores = sorted(SCORES[v] for v in verdicts)
+    median = scores[(len(scores) - 1) // 2]
+    return next(v for v, s in SCORES.items() if s == median)
+
+
+def evaluate_question(q: dict, chunks, rag, judges: list[ChatModel], k: int) -> dict:
     """Responde y evalúa una pregunta del dataset.
 
     Args:
         q: pregunta del dataset (sus campos son los del TP: 'pregunta', 'tipo', 'particion'...).
         chunks: chunks ya recuperados para la pregunta.
-        rag: sistema que genera la respuesta (ver evaluacion/systems.py).
-        judge_llm: modelo juez.
+        rag: sistema que genera la respuesta (ver backend/rag/versions.py).
+        judges: panel de modelos jueces (uno o más).
         k: corte para las métricas de recuperación.
 
     Returns:
@@ -103,9 +126,21 @@ def evaluate_question(q: dict, chunks, rag, judge_llm: ChatModel, k: int) -> dic
     }
     try:
         answer = rag.answer(q['pregunta'], chunks)
-        verdict = judge(judge_llm, q['pregunta'], q['respuesta_esperada'], answer.text)
         row.update(answer=answer.text, citations=answer.citations, valid_citations=answer.valid_citations,
-                   verdict=verdict.verdict, reason=verdict.reason)
+                   contexts=[c.text for c in chunks])
+        verdicts, reasons = {}, {}
+        for llm in judges:
+            try:
+                v = judge(llm, q['pregunta'], q['respuesta_esperada'], answer.text)
+                verdicts[llm.spec], reasons[llm.spec] = v.verdict, v.reason
+            except Exception as e:  # un juez que falla no anula a los demás
+                logger.warning('%s juez %s: %s', q['id'], llm.spec, e)
+                verdicts[llm.spec], reasons[llm.spec] = None, f'{type(e).__name__}: {e}'
+        answered = [v for v in verdicts.values() if v]
+        if not answered:
+            raise RuntimeError('ningún juez respondió')
+        row.update(verdict=aggregate(answered), verdicts=verdicts, reasons=reasons,
+                   judge_agreement=len(set(answered)) == 1)
     except Exception as e:  # una falla de la API no corta la corrida: queda registrada
         logger.warning('%s: %s', q['id'], e)
         row.update(error=f'{type(e).__name__}: {e}')
@@ -114,6 +149,15 @@ def evaluate_question(q: dict, chunks, rag, judge_llm: ChatModel, k: int) -> dic
     if q.get('slugs'):
         row.update(document_metrics([c.slug for c in chunks], q['slugs'], k))
     return row
+
+
+def add_judge_columns(results: pd.DataFrame, specs: list[str]) -> pd.DataFrame:
+    """Una columna 'judge:<spec>' con el puntaje de cada juez (para resumir la corrección por juez)."""
+    if 'verdicts' not in results or len(specs) < 2:
+        return results
+    for spec in specs:
+        results[f'judge:{spec}'] = results['verdicts'].map(lambda v: SCORES.get(v.get(spec)) if isinstance(v, dict) else None)
+    return results
 
 
 def git_version() -> str:
@@ -129,11 +173,17 @@ def git_version() -> str:
 def parse_args(argv=None):
     """Lee las opciones de la línea de comandos."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--system', choices=list(SYSTEMS), default='naive', help='sistema RAG a evaluar')
+    p.add_argument('--system', choices=list(VERSIONS), default=DEFAULT_VERSION, help='versión del RAG a evaluar')
     p.add_argument('--dataset', default='evaluacion/dataset.json')
     p.add_argument('--partition', choices=['prueba', 'calibracion', 'todas'], default='prueba',
                    help="valores de 'particion' del dataset, o todas")
     p.add_argument('--k', type=int, default=5, help='chunks recuperados (top-k)')
+    p.add_argument('--min-score', type=float, default=None,
+                   help='umbral de relevancia: descarta los chunks con similitud menor (por defecto, ninguno)')
+    p.add_argument('--judges', nargs='+', default=DEFAULT_JUDGES, metavar='PROVEEDOR:MODELO',
+                   help='panel de jueces, por ejemplo openai:gpt-6.1-terra bedrock:global.anthropic.claude-sonnet-4-6')
+    p.add_argument('--ragas', default=None, metavar='PROVEEDOR:MODELO',
+                   help='calcula las métricas de RAGAS con este juez (por ahora, solo openai)')
     p.add_argument('--limit', type=int, default=None, help='evaluar solo las primeras N preguntas')
     p.add_argument('--workers', type=int, default=8, help='preguntas en paralelo')
     p.add_argument('--chroma-dir', default='data/chroma')
@@ -154,18 +204,31 @@ def main(argv=None):
     questions = questions[:args.limit]
     logger.info('%d preguntas (partición %s)', len(questions), args.partition)
 
-    rag = SYSTEMS[args.system](args.k, args.chroma_dir, args.collection)
-    judge_llm = OpenAIChat(JUDGE_MODEL, os.environ.get('OPENAI_API_KEY'), temperature=0)
+    rag = VERSIONS[args.system](args.k, args.chroma_dir, args.collection)
+    judges = [create_chat(spec, temperature=0) for spec in args.judges]
 
     started = time.perf_counter()
-    retrieved = rag.retriever.retrieve_many([q['pregunta'] for q in questions], args.k)
+    rag.min_score = args.min_score
+    retrieved = [filter_by_score(chunks, args.min_score)
+                 for chunks in rag.retriever.retrieve_many([q['pregunta'] for q in questions], args.k)]
     logger.info('recuperación lista (%.1f s); generando y juzgando respuestas', time.perf_counter() - started)
 
     with ThreadPoolExecutor(args.workers) as pool:
-        rows = list(pool.map(lambda qc: evaluate_question(*qc, rag, judge_llm, args.k), zip(questions, retrieved)))
+        rows = list(pool.map(lambda qc: evaluate_question(*qc, rag, judges, args.k), zip(questions, retrieved)))
+
+    ragas = None
+    if args.ragas:
+        from evaluacion.ragas_metrics import RagasScorer   # import pesado: solo si se pide
+        ragas = RagasScorer(args.ragas, RAGAS_EMBEDDINGS, concurrency=args.workers)
+        answered = [(q, row) for q, row in zip(questions, rows) if 'answer' in row]
+        logger.info('RAGAS sobre %d respuestas con %s', len(answered), args.ragas)
+        for (_, row), scores in zip(answered, ragas.score([(q, r['answer'], r['contexts']) for q, r in answered])):
+            row.update(scores)
+    for row in rows:
+        row.pop('contexts', None)    # los textos ya están en Chroma; no se repiten en answers.jsonl
     duration = time.perf_counter() - started
 
-    results = pd.DataFrame(rows)
+    results = add_judge_columns(pd.DataFrame(rows), args.judges)
     errors = int(results['error'].notna().sum()) if 'error' in results else 0
     ok = results[results['error'].isna()] if 'error' in results else results
     summaries = {
@@ -185,8 +248,10 @@ def main(argv=None):
         'partition': args.partition,
         'questions': len(questions),
         'errors': errors,
-        'judge_model': JUDGE_MODEL,
-        'tokens': {**system['tokens'], 'judge': judge_llm.tokens_used},
+        'judges': args.judges,
+        'ragas': ragas.describe() if ragas else None,
+        'tokens': {**system['tokens'], 'judges': {j.spec: j.tokens_used for j in judges},
+                   **({'ragas': ragas.tokens_used} if ragas else {})},
         'duration_s': round(duration, 1),
     }
     run_dir.mkdir(parents=True)
