@@ -23,6 +23,7 @@ cambios.
 """
 import os
 
+from backend.agent.graph import AgentRAG
 from backend.llm.chat import OpenAIChat
 from backend.rag.embeddings import OpenAIEmbeddings
 from backend.rag.ingestion.ingestor import default_collection_name
@@ -95,15 +96,65 @@ def build_v2c_multi_query_luna(chroma_dir: str = 'data/chroma', collection: str 
     return query_rewriting('v2c_multi_query_luna', 'multi_query', chroma_dir, collection, k, min_score)
 
 
+def build_v2d_rewrite_intent_luna(chroma_dir: str = 'data/chroma', collection: str | None = None,
+                                  k: int | None = None, min_score: float | None = None) -> QueryRewritingRAG:
+    """v2d: como v2a, con un prompt que no cambia la intención ni el lenguaje o tecnología que nombra el mensaje
+    (en v2a, preguntas sobre Java o Ruby se reescribían como preguntas de JavaScript)."""
+    return query_rewriting('v2d_rewrite_intent_luna', 'rewrite_intent', chroma_dir, collection, k, min_score)
+
+
+def agent_luna(name: str, chroma_dir: str, collection: str | None, k: int | None, min_score: float | None,
+               clean_input: bool = False, clean_output: bool = False) -> AgentRAG:
+    """El agente de v3 sobre v2a, con gpt-6-luna en el router y en el loop de herramientas."""
+    rag = query_rewriting('v2a_rewrite_luna', 'rewrite', chroma_dir, collection, k, min_score)
+    api_key = os.environ.get('OPENAI_API_KEY')
+    agent = AgentRAG(rag, OpenAIChat('gpt-6-luna', api_key, temperature=0), OpenAIChat('gpt-6-luna', api_key, temperature=0),
+                     clean_input=clean_input, clean_output=clean_output)
+    agent.name, agent.chunker = name, rag.chunker
+    return agent
+
+
+def build_v3_agent_luna(chroma_dir: str = 'data/chroma', collection: str | None = None, k: int | None = None,
+                        min_score: float | None = None) -> AgentRAG:
+    """v3: agente de LangGraph (backend/agent/graph.py) sobre v2a: clasifica el mensaje, responde con el RAG o
+    abre un ticket si la evidencia no alcanza, rechaza lo fuera de dominio y atiende los pedidos sobre tickets.
+    El router y el loop de herramientas usan gpt-6-luna. Sin saneamiento de la entrada ni de la salida."""
+    return agent_luna('v3_agent_luna', chroma_dir, collection, k, min_score)
+
+
+def build_v3b_sanitize_input_luna(chroma_dir: str = 'data/chroma', collection: str | None = None, k: int | None = None,
+                                  min_score: float | None = None) -> AgentRAG:
+    """v3 saneando la entrada (backend/agent/sanitize.py): sin URLs, imágenes, links ni comentarios HTML del
+    usuario fuera del código."""
+    return agent_luna('v3b_sanitize_input_luna', chroma_dir, collection, k, min_score, clean_input=True)
+
+
+def build_v3c_sanitize_output_luna(chroma_dir: str = 'data/chroma', collection: str | None = None, k: int | None = None,
+                                   min_score: float | None = None) -> AgentRAG:
+    """v3 saneando la salida: links e imágenes solo de developer.mozilla.org."""
+    return agent_luna('v3c_sanitize_output_luna', chroma_dir, collection, k, min_score, clean_output=True)
+
+
+def build_v3d_sanitize_luna(chroma_dir: str = 'data/chroma', collection: str | None = None, k: int | None = None,
+                            min_score: float | None = None) -> AgentRAG:
+    """v3 saneando la entrada y la salida."""
+    return agent_luna('v3d_sanitize_luna', chroma_dir, collection, k, min_score, clean_input=True, clean_output=True)
+
+
 VERSIONS = {
     'v0_naive': build_v0_naive,
     'v1_naive_luna': build_v1_naive_luna,
     'v2a_rewrite_luna': build_v2a_rewrite_luna,
     'v2b_hyde_luna': build_v2b_hyde_luna,
     'v2c_multi_query_luna': build_v2c_multi_query_luna,
+    'v2d_rewrite_intent_luna': build_v2d_rewrite_intent_luna,
+    'v3_agent_luna': build_v3_agent_luna,
+    'v3b_sanitize_input_luna': build_v3b_sanitize_input_luna,
+    'v3c_sanitize_output_luna': build_v3c_sanitize_output_luna,
+    'v3d_sanitize_luna': build_v3d_sanitize_luna,
 }
 
-DEFAULT_VERSION = 'v2a_rewrite_luna'
+DEFAULT_VERSION = 'v3d_sanitize_luna'
 
 
 def prefix(version: str) -> str:

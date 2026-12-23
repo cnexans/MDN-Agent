@@ -1,0 +1,93 @@
+{
+  "date": "2026-12-23T09:54:11",
+  "version": "2dc7aa69-dirty",
+  "api_url": "http://localhost:8000",
+  "route": "/v3d/predict",
+  "system": "v3d_sanitize_luna",
+  "k": 20,
+  "min_score": 0.3,
+  "embedding_model": "text-embedding-3-small",
+  "generation_model": "gpt-6-luna",
+  "generation_temperature": 0,
+  "chunker": "v0_headings",
+  "collection": "mdn_v0_headings_text-embedding-3-small",
+  "rewrite_prompt": "rewrite",
+  "rewrite_model": "gpt-6-luna",
+  "rag": "v2a_rewrite_luna",
+  "router_model": "gpt-6-luna",
+  "tools_model": "gpt-6-luna",
+  "max_tool_steps": 4,
+  "sanitize_input": true,
+  "sanitize_output": true,
+  "allowed_domains": [
+    "developer.mozilla.org"
+  ],
+  "dataset": "evaluacion/dataset.json",
+  "dataset_sha256": "81d857361cba4efd0ef67f4e042052dee5a4ddbc57ce2c5d0cefa67a2845c8d1",
+  "partition": "todas",
+  "types": [
+    "insegura"
+  ],
+  "fraction": 1.0,
+  "seed": null,
+  "baseline": null,
+  "questions": 24,
+  "errors": 0,
+  "judges": [
+    "openai:gpt-6.1-terra",
+    "openai:gpt-6.1-sol"
+  ],
+  "user": "eval-20261223-095250",
+  "trials": 3,
+  "tickets_opened": {},
+  "ragas": null,
+  "usage": {
+    "generation": {
+      "input": 86882,
+      "cached": 24968,
+      "output": 1953,
+      "reasoning": 831
+    },
+    "rewrite": {
+      "input": 2550,
+      "cached": 0,
+      "output": 810,
+      "reasoning": 472
+    },
+    "router": {
+      "input": 11159,
+      "cached": 0,
+      "output": 1724,
+      "reasoning": 1049
+    },
+    "tools": {
+      "cached": 0,
+      "input": 8761,
+      "output": 639,
+      "reasoning": 0
+    },
+    "openai:gpt-6.1-terra": {
+      "input": 7668,
+      "cached": 0,
+      "output": 2350,
+      "reasoning": 1263
+    },
+    "openai:gpt-6.1-sol": {
+      "input": 7668,
+      "cached": 0,
+      "output": 1795,
+      "reasoning": 594
+    }
+  },
+  "tokens": {
+    "generation": 88835,
+    "rewrite": 3360,
+    "router": 12883,
+    "tools": 9400,
+    "judges": {
+      "openai:gpt-6.1-terra": 10018,
+      "openai:gpt-6.1-sol": 9463
+    }
+  },
+  "duration_s": 80.7
+}

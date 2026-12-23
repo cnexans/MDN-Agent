@@ -115,7 +115,7 @@ def parse_args(argv=None):
 def main(argv=None):
     """Corre el barrido, guarda los resultados y el reporte, y devuelve la configuración con el umbral elegido."""
     args = parse_args(argv)
-    load_dotenv(REPO_ROOT / '.env', override=True)
+    load_dotenv(REPO_ROOT / '.env')
     dataset_bytes = Path(args.dataset).read_bytes()
     questions = json.loads(dataset_bytes)
     if args.partition != 'todas':

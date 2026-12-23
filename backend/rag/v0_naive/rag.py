@@ -104,7 +104,7 @@ class NaiveRAG:
         return [filter_by_score(chunks, self.min_score) for chunks in self.retriever.retrieve_many(questions, self.k)]
 
     def answer(self, question: str, chunks: list[Chunk] | None = None,
-               history: list[dict] | None = None) -> Answer:
+               history: list[dict] | None = None, context=None) -> Answer:
         """Responde una pregunta con citas a los chunks recuperados.
 
         Args:
@@ -112,6 +112,7 @@ class NaiveRAG:
             chunks: chunks ya recuperados con retrieve_many (la evaluación los recupera en lote). Si es None,
                 los recupera con retrieve.
             history: mensajes previos de la conversación, que se le pasan al LLM antes de la pregunta.
+            context: usuario, hilo y trace_id del pedido (ToolContext); el RAG no usa herramientas y lo ignora.
 
         Returns:
             La respuesta con los chunks usados y el prompt.

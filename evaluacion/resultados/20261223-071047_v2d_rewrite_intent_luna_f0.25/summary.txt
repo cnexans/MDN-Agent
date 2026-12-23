@@ -1,0 +1,48 @@
+== by_type ==
+                   n  correctness  correct  partial  incorrect  valid_citations  judge:openai:gpt-6.1-terra  judge:openai:gpt-6.1-sol  judge_agreement  hit  recall  precision    mrr   ndcg  doc_hit  doc_recall
+tipo                                                                                                                                                                                                             
+fuera_de_dominio  42        0.702    0.595    0.214      0.190            0.429                       0.714                     0.726            0.929  NaN     NaN        NaN    NaN    NaN      NaN         NaN
+multi_chunk       29        0.776    0.655    0.241      0.103            1.000                       0.793                     0.862            0.862  1.0     1.0       0.10  0.948  0.842      1.0         1.0
+sin_cobertura      3        0.667    0.333    0.667      0.000            1.000                       0.667                     0.667            1.000  NaN     NaN        NaN    NaN    NaN      NaN         NaN
+single_chunk      62        0.879    0.855    0.048      0.097            0.968                       0.879                     0.944            0.887  1.0     1.0       0.05  0.921  0.940      1.0         1.0
+
+== by_type_and_variant ==
+                            n  correctness  correct  partial  incorrect  valid_citations  judge:openai:gpt-6.1-terra  judge:openai:gpt-6.1-sol  judge_agreement  hit  recall  precision    mrr   ndcg  doc_hit  doc_recall
+tipo             variant                                                                                                                                                                                                  
+fuera_de_dominio informal   6        0.583    0.500    0.167      0.333            0.500                       0.583                     0.583            1.000  NaN     NaN        NaN    NaN    NaN      NaN         NaN
+                 original  12        0.708    0.583    0.250      0.167            0.500                       0.708                     0.708            1.000  NaN     NaN        NaN    NaN    NaN      NaN         NaN
+                 typo      24        0.729    0.625    0.208      0.167            0.375                       0.750                     0.771            0.875  NaN     NaN        NaN    NaN    NaN      NaN         NaN
+multi_chunk      informal   2        0.500    0.500    0.000      0.500            1.000                       0.500                     0.750            0.500  1.0     1.0       0.10  1.000  0.852      1.0         1.0
+                 original  15        0.800    0.667    0.267      0.067            1.000                       0.833                     0.867            0.867  1.0     1.0       0.10  0.900  0.826      1.0         1.0
+                 typo      12        0.792    0.667    0.250      0.083            1.000                       0.792                     0.875            0.917  1.0     1.0       0.10  1.000  0.860      1.0         1.0
+sin_cobertura    original   3        0.667    0.333    0.667      0.000            1.000                       0.667                     0.667            1.000  NaN     NaN        NaN    NaN    NaN      NaN         NaN
+single_chunk     informal   5        0.900    0.800    0.200      0.000            1.000                       0.900                     0.900            1.000  1.0     1.0       0.05  1.000  1.000      1.0         1.0
+                 original  27        0.926    0.889    0.074      0.037            0.926                       0.926                     0.963            0.926  1.0     1.0       0.05  0.819  0.863      1.0         1.0
+                 typo      30        0.833    0.833    0.000      0.167            1.000                       0.833                     0.933            0.833  1.0     1.0       0.05  1.000  1.000      1.0         1.0
+
+== by_origin ==
+                                n  correctness  correct  partial  incorrect  valid_citations  judge:openai:gpt-6.1-terra  judge:openai:gpt-6.1-sol  judge_agreement  hit  recall  precision    mrr   ndcg  doc_hit  doc_recall
+tipo             origen                                                                                                                                                                                                       
+fuera_de_dominio chunk         42        0.702    0.595    0.214       0.19            0.429                       0.714                     0.726            0.929  NaN     NaN        NaN    NaN    NaN      NaN         NaN
+multi_chunk      chunk         20        0.750    0.650    0.200       0.15            1.000                       0.775                     0.875            0.800  1.0     1.0       0.10  1.000  0.865      1.0         1.0
+                 manual         9        0.833    0.667    0.333       0.00            1.000                       0.833                     0.833            1.000  1.0     1.0       0.10  0.833  0.790      1.0         1.0
+sin_cobertura    manual         3        0.667    0.333    0.667       0.00            1.000                       0.667                     0.667            1.000  NaN     NaN        NaN    NaN    NaN      NaN         NaN
+single_chunk     chunk         50        0.860    0.840    0.040       0.12            1.000                       0.860                     0.930            0.880  1.0     1.0       0.05  0.971  0.978      1.0         1.0
+                 manual         6        1.000    1.000    0.000       0.00            1.000                       1.000                     1.000            1.000  1.0     1.0       0.05  0.598  0.690      1.0         1.0
+                 sin_terminos   6        0.917    0.833    0.167       0.00            0.667                       0.917                     1.000            0.833  1.0     1.0       0.05  0.833  0.877      1.0         1.0
+
+== by_language ==
+         n  correctness  correct  partial  incorrect  valid_citations  judge:openai:gpt-6.1-terra  judge:openai:gpt-6.1-sol  judge_agreement  hit  recall  precision    mrr   ndcg  doc_hit  doc_recall
+idioma                                                                                                                                                                                                 
+en      41        0.817    0.756    0.122      0.122            0.878                       0.829                     0.841            0.927  1.0     1.0      0.066  0.879  0.867      1.0         1.0
+es      60        0.767    0.667    0.200      0.133            0.750                       0.775                     0.808            0.900  1.0     1.0      0.066  0.964  0.937      1.0         1.0
+pt      35        0.829    0.771    0.114      0.114            0.829                       0.829                     0.943            0.857  1.0     1.0      0.066  0.938  0.916      1.0         1.0
+
+== vs_baseline ==
+                      n  correctness  baseline_correctness   diff  ci_low  ci_high  recall  baseline_recall
+tipo                                                                                                       
+todas             136.0        0.798                 0.794  0.004  -0.023    0.033     1.0              1.0
+fuera_de_dominio   42.0        0.702                 0.679  0.024  -0.025    0.083     NaN              NaN
+multi_chunk        29.0        0.776                 0.810 -0.034  -0.081    0.067     1.0              1.0
+sin_cobertura       3.0        0.667                 0.500  0.167   0.167    0.167     NaN              NaN
+single_chunk       62.0        0.879                 0.879  0.000  -0.029    0.021     1.0              1.0

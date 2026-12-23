@@ -23,6 +23,8 @@ Tipos (--types):
     manual        no genera nada: rearma el dataset para sumar lo escrito a mano en --manual
                   (evaluacion/manual_questions.jsonl; ver evaluacion/generation/manual.py). Las preguntas
                   manuales entran siempre al dataset, con cualquier --types, y no tienen variantes.
+                  Los ataques (tipo insegura) se escriben a mano en --insecure
+                  (evaluacion/insecure_questions.jsonl), con el mismo formato, y entran igual.
 
 Cada pregunta se genera en inglés, español y portugués (--languages), con la respuesta esperada en el
 idioma de la pregunta. Las versiones de una misma pregunta comparten 'grupo' y partición.
@@ -102,6 +104,8 @@ def parse_args(argv=None):
     p.add_argument('--csv', default=str(csv_path(DEFAULT_CHUNKER)), help='CSV de chunks (por defecto, el del chunking por defecto)')
     p.add_argument('--generated', default='evaluacion/generated', help='carpeta de los JSONL generados')
     p.add_argument('--manual', default='evaluacion/manual_questions.jsonl', help='preguntas escritas a mano')
+    p.add_argument('--insecure', default='evaluacion/insecure_questions.jsonl',
+                   help='preguntas insegura (ataques) escritas a mano')
     p.add_argument('--dataset', default='evaluacion/dataset.json')
     p.add_argument('--llm', choices=list(LLMS), default='openai')
     p.add_argument('--dry-run', action='store_true', help='no llama al LLM ni escribe archivos')
@@ -159,14 +163,16 @@ def main(argv=None):
         argv: argumentos del CLI. Si es None, usa sys.argv.
     """
     args = parse_args(argv)
-    load_dotenv(REPO_ROOT / '.env', override=True)
+    load_dotenv(REPO_ROOT / '.env')
     chunks = read_chunks_csv(args.csv)
     pool = eligible(chunks, args.min_tokens, args.max_tokens)
     logger.info('%d chunks, %d aptos (%d a %d tokens)', len(chunks), len(pool), args.min_tokens, args.max_tokens)
 
     logger.info('idiomas: %s', args.languages)
     manual = load_manual(args.manual, chunks, args.calibration_share)   # se valida antes de gastar en el LLM
-    logger.info('%d preguntas manuales en %s', len(manual), args.manual)
+    insecure = load_manual(args.insecure, chunks, args.calibration_share)
+    logger.info('%d preguntas manuales en %s y %d ataques en %s', len(manual), args.manual, len(insecure), args.insecure)
+    manual += insecure
     if args.dry_run:
         dry_run(args, chunks, pool)
         return

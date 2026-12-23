@@ -11,7 +11,7 @@ from backend.rag.v0_naive import SYSTEM
 from backend.rag.versions import DEFAULT_VERSION, VERSIONS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-load_dotenv(REPO_ROOT / '.env', override=True)
+load_dotenv(REPO_ROOT / '.env')
 
 st.set_page_config(page_title='MDN RAG · dev', layout='wide')
 

@@ -8,6 +8,7 @@ original, no la reescrita.
 
 Prompts de reescritura (PROMPTS):
     rewrite       una query de búsqueda en inglés con los términos de la guía
+    rewrite_intent  como rewrite, pero sin cambiar la intención ni el lenguaje o tecnología que nombra el mensaje
     hyde          HyDE: un pasaje hipotético de la guía que respondería la pregunta; se busca por ese pasaje
     multi_query   tres queries distintas en inglés; se busca con cada una y con la pregunta original
 
@@ -50,6 +51,14 @@ PROMPTS = {
 - If the message depends on the previous conversation, make the query self-contained.
 - {UNCHANGED}
 Return exactly one query."""),
+    'rewrite_intent': RewritePrompt("""You turn a message to an assistant about the MDN JavaScript Guide into a search query for that guide.
+- Keep what the message asks: do not add, drop or change its intent, and do not answer it.
+- The guide is in English: write the query in English, whatever the language of the message.
+- Use the terms the guide would use (for example "closure", "Promise.all", "optional chaining") and fix typos.
+- If the message depends on the previous conversation, make the query self-contained.
+- Keep the programming language, technology or product the message names (Java, Python, Go, Ruby, TypeScript, HTML, CSS, a framework...): never replace it with JavaScript, even if the name looks misspelled. If the message is about one of them and not about JavaScript, return it unchanged.
+- If the message is not about JavaScript (a greeting, small talk, another topic), return it unchanged.
+Return exactly one query, without the "Message:" label."""),
     'hyde': RewritePrompt(f"""You write the passage of the MDN JavaScript Guide that would answer a message, to search the guide with it.
 - Write it in English, whatever the language of the message, in the style of the guide: a short explanation (3 to 5 sentences) with the terms the guide would use and, if it helps, a short code example.
 - It does not need to be exactly right: it is only used to find the real passage.
@@ -161,13 +170,14 @@ class QueryRewritingRAG(NaiveRAG):
             return list(pool.map(self.retrieve, questions))
 
     def answer(self, question: str, chunks: list[Chunk] | None = None,
-               history: list[dict] | None = None) -> RewrittenAnswer:
+               history: list[dict] | None = None, context=None) -> RewrittenAnswer:
         """Responde la pregunta original con los chunks recuperados con la reescritura.
 
         Args:
             question: la pregunta del usuario.
             chunks: chunks ya recuperados (los barridos los recuperan antes). Si es None, reescribe y busca.
             history: mensajes previos: los ven el reescritor y el LLM que responde.
+            context: usuario, hilo y trace_id del pedido (ToolContext); el RAG no usa herramientas y lo ignora.
 
         Returns:
             La respuesta, con los textos con los que se buscó y los tokens de la reescritura.

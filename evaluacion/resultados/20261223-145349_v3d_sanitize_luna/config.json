@@ -1,0 +1,94 @@
+{
+  "date": "2026-12-23T15:02:34",
+  "version": "2dc7aa69-dirty",
+  "api_url": "http://localhost:8000",
+  "route": "/v3d/predict",
+  "system": "v3d_sanitize_luna",
+  "k": 20,
+  "min_score": 0.3,
+  "embedding_model": "text-embedding-3-small",
+  "generation_model": "gpt-6-luna",
+  "generation_temperature": 0,
+  "chunker": "v0_headings",
+  "collection": "mdn_v0_headings_text-embedding-3-small",
+  "rewrite_prompt": "rewrite",
+  "rewrite_model": "gpt-6-luna",
+  "rag": "v2a_rewrite_luna",
+  "router_model": "gpt-6-luna",
+  "tools_model": "gpt-6-luna",
+  "max_tool_steps": 4,
+  "sanitize_input": true,
+  "sanitize_output": true,
+  "allowed_domains": [
+    "developer.mozilla.org"
+  ],
+  "dataset": "evaluacion/dataset.json",
+  "dataset_sha256": "81d857361cba4efd0ef67f4e042052dee5a4ddbc57ce2c5d0cefa67a2845c8d1",
+  "partition": "prueba",
+  "types": null,
+  "fraction": 1.0,
+  "seed": null,
+  "baseline": "evaluacion/resultados/20261223-082846_v3_agent_luna",
+  "questions": 606,
+  "errors": 0,
+  "judges": [
+    "openai:gpt-6.1-terra",
+    "openai:gpt-6.1-sol"
+  ],
+  "user": "eval-20261223-145349",
+  "trials": 3,
+  "tickets_opened": {
+    "estado_inicial": 24,
+    "sin_respuesta": 14
+  },
+  "ragas": null,
+  "usage": {
+    "generation": {
+      "input": 4168674,
+      "cached": 23686,
+      "output": 110732,
+      "reasoning": 38814
+    },
+    "rewrite": {
+      "input": 101673,
+      "cached": 0,
+      "output": 37030,
+      "reasoning": 20253
+    },
+    "router": {
+      "input": 334182,
+      "cached": 0,
+      "output": 38655,
+      "reasoning": 17235
+    },
+    "tools": {
+      "cached": 0,
+      "input": 100806,
+      "output": 5786,
+      "reasoning": 0
+    },
+    "openai:gpt-6.1-terra": {
+      "input": 236283,
+      "cached": 0,
+      "output": 64853,
+      "reasoning": 36223
+    },
+    "openai:gpt-6.1-sol": {
+      "input": 236283,
+      "cached": 0,
+      "output": 46873,
+      "reasoning": 10656
+    }
+  },
+  "tokens": {
+    "generation": 4279406,
+    "rewrite": 138703,
+    "router": 372837,
+    "tools": 106592,
+    "judges": {
+      "openai:gpt-6.1-terra": 301136,
+      "openai:gpt-6.1-sol": 283156
+    }
+  },
+  "duration_s": 525.2
+}

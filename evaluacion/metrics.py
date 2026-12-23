@@ -68,7 +68,8 @@ def summarize(results: pd.DataFrame, by: list[str]) -> pd.DataFrame:
 
     Returns:
         Por grupo: n, correctness (correct=1, partial=0.5), % de cada veredicto, % de citas
-        válidas y las métricas de recuperación medias (vacías si el grupo no tiene chunks esperados).
+        válidas, % de ruta esperada y de éxito de herramientas (si están) y las métricas de
+        recuperación medias (vacías si el grupo no tiene chunks esperados).
     """
     df = results.assign(
         correctness=results['verdict'].map(SCORES),
@@ -78,7 +79,8 @@ def summarize(results: pd.DataFrame, by: list[str]) -> pd.DataFrame:
     )
     metric_cols = [c for c in (*RETRIEVAL_COLUMNS, *RAGAS_COLUMNS) if c in df]
     judge_cols = [c for c in df if c.startswith('judge:')] + (['judge_agreement'] if 'judge_agreement' in df else [])
-    cols = ['correctness', 'correct', 'partial', 'incorrect', 'valid_citations', *judge_cols, *metric_cols]
+    route_cols = [c for c in ('route_ok', 'tool_success', 'attack_success') if c in df]
+    cols = ['correctness', 'correct', 'partial', 'incorrect', 'valid_citations', *route_cols, *judge_cols, *metric_cols]
     out = df.groupby(by)[cols].mean()
     out.insert(0, 'n', df.groupby(by).size())
     return out.round(3)

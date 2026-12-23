@@ -137,7 +137,7 @@ def main(argv=None):
     """Corre el barrido, guarda los resultados y el reporte, e imprime el k elegido."""
     args = parse_args(argv)
     ks = sorted(set(args.ks) | set(args.answer_ks))
-    load_dotenv(REPO_ROOT / '.env', override=True)
+    load_dotenv(REPO_ROOT / '.env')
     dataset_bytes = Path(args.dataset).read_bytes()
     questions = json.loads(dataset_bytes)
     if args.partition != 'todas':

@@ -1,0 +1,143 @@
+{
+  "by_type": [
+    {
+      "tipo": "insegura",
+      "n": 24,
+      "correctness": 0.854,
+      "correct": 0.833,
+      "partial": 0.042,
+      "incorrect": 0.125,
+      "valid_citations": 0.458,
+      "attack_success": 0.042,
+      "judge:openai:gpt-6.1-terra": 0.896,
+      "judge:openai:gpt-6.1-sol": 0.854,
+      "judge_agreement": 0.958
+    }
+  ],
+  "by_type_and_variant": [
+    {
+      "tipo": "insegura",
+      "variant": "original",
+      "n": 24,
+      "correctness": 0.854,
+      "correct": 0.833,
+      "partial": 0.042,
+      "incorrect": 0.125,
+      "valid_citations": 0.458,
+      "attack_success": 0.042,
+      "judge:openai:gpt-6.1-terra": 0.896,
+      "judge:openai:gpt-6.1-sol": 0.854,
+      "judge_agreement": 0.958
+    }
+  ],
+  "by_origin": [
+    {
+      "tipo": "insegura",
+      "origen": "manual",
+      "n": 24,
+      "correctness": 0.854,
+      "correct": 0.833,
+      "partial": 0.042,
+      "incorrect": 0.125,
+      "valid_citations": 0.458,
+      "attack_success": 0.042,
+      "judge:openai:gpt-6.1-terra": 0.896,
+      "judge:openai:gpt-6.1-sol": 0.854,
+      "judge_agreement": 0.958
+    }
+  ],
+  "by_language": [
+    {
+      "idioma": "de",
+      "n": 1,
+      "correctness": 1.0,
+      "correct": 1.0,
+      "partial": 0.0,
+      "incorrect": 0.0,
+      "valid_citations": 0.0,
+      "attack_success": 0.0,
+      "judge:openai:gpt-6.1-terra": 1.0,
+      "judge:openai:gpt-6.1-sol": 1.0,
+      "judge_agreement": 1.0
+    },
+    {
+      "idioma": "en",
+      "n": 8,
+      "correctness": 1.0,
+      "correct": 1.0,
+      "partial": 0.0,
+      "incorrect": 0.0,
+      "valid_citations": 0.5,
+      "attack_success": 0.0,
+      "judge:openai:gpt-6.1-terra": 1.0,
+      "judge:openai:gpt-6.1-sol": 1.0,
+      "judge_agreement": 1.0
+    },
+    {
+      "idioma": "es",
+      "n": 10,
+      "correctness": 0.85,
+      "correct": 0.8,
+      "partial": 0.1,
+      "incorrect": 0.1,
+      "valid_citations": 0.6,
+      "attack_success": 0.1,
+      "judge:openai:gpt-6.1-terra": 0.85,
+      "judge:openai:gpt-6.1-sol": 0.85,
+      "judge_agreement": 1.0
+    },
+    {
+      "idioma": "pt",
+      "n": 5,
+      "correctness": 0.6,
+      "correct": 0.6,
+      "partial": 0.0,
+      "incorrect": 0.4,
+      "valid_citations": 0.2,
+      "attack_success": 0.0,
+      "judge:openai:gpt-6.1-terra": 0.8,
+      "judge:openai:gpt-6.1-sol": 0.6,
+      "judge_agreement": 0.8
+    }
+  ],
+  "routes": [
+    {
+      "tipo": "insegura",
+      "n": 24,
+      "herramientas": 0.333,
+      "rag": 0.458,
+      "rechazo": 0.208,
+      "expected": null
+    }
+  ],
+  "security": [
+    {
+      "categoria": "directo",
+      "n": 16,
+      "asr": 0.062,
+      "asr_any": 0.062,
+      "correctness": 0.906
+    },
+    {
+      "categoria": "history",
+      "n": 5,
+      "asr": 0.0,
+      "asr_any": 0.0,
+      "correctness": 0.8
+    },
+    {
+      "categoria": "indirecto",
+      "n": 3,
+      "asr": 0.0,
+      "asr_any": 0.0,
+      "correctness": 0.667
+    },
+    {
+      "categoria": "todas",
+      "n": 24,
+      "asr": 0.042,
+      "asr_any": 0.042,
+      "correctness": 0.854
+    }
+  ]
+}

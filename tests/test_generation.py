@@ -175,7 +175,8 @@ def write_csv(tmp_path):
 
 def cli_args(tmp_path):
     return ['--csv', str(write_csv(tmp_path)), '--generated', str(tmp_path / 'gen'),
-            '--manual', str(tmp_path / 'manual.jsonl'), '--dataset', str(tmp_path / 'dataset.json'),
+            '--manual', str(tmp_path / 'manual.jsonl'), '--insecure', str(tmp_path / 'insecure.jsonl'),
+            '--dataset', str(tmp_path / 'dataset.json'),
             '--llm', 'fake']
 
 
@@ -473,7 +474,7 @@ def manual_row(**fields):
 def test_load_manual_fills_partition_document_and_slugs(tmp_path):
     rows = [manual_row(), manual_row(id='man-x-en', idioma='en'),
             manual_row(id='man-y-es', grupo=None, tipo='multi_chunk', chunk_ids=['guide/closures#001', 'guide/functions#000']),
-            manual_row(id='man-z-es', grupo=None, tipo='sin_cobertura', chunk_ids=[])]
+            manual_row(id='man-z-es', grupo=None, tipo='sin_respuesta', chunk_ids=[])]
     write_jsonl(tmp_path / 'manual.jsonl', rows)
     out = {r['id']: r for r in load_manual(tmp_path / 'manual.jsonl', make_chunks())}
     assert out['man-x-es']['particion'] == out['man-x-en']['particion'] == partition('man-x', 0.3)   # mismo grupo
@@ -486,14 +487,14 @@ def test_load_manual_fills_partition_document_and_slugs(tmp_path):
 def test_load_manual_lists_every_problem(tmp_path):
     (tmp_path / 'manual.jsonl').write_text('\n'.join([
         json.dumps(manual_row(chunk_ids=['guide/nope#000'])),
-        json.dumps(manual_row(id='b', tipo='sin_cobertura')),
+        json.dumps(manual_row(id='b', tipo='sin_respuesta')),
         json.dumps(manual_row(id='c', chunk_ids=['guide/closures#000', 'guide/closures#001'])),
         json.dumps(manual_row(id='d', idioma='fr', respuesta_esperada='')),
         '{no es json',
     ]))
     with pytest.raises(ValueError) as e:
         load_manual(tmp_path / 'manual.jsonl', make_chunks())
-    for text in ['chunk inexistente: guide/nope#000', 'sin_cobertura no lleva chunk_ids', 'usar multi_chunk',
+    for text in ['chunk inexistente: guide/nope#000', 'sin_respuesta no lleva chunk_ids', 'usar multi_chunk',
                  'falta respuesta_esperada', 'no es JSON']:
         assert text in str(e.value)
 
@@ -510,3 +511,28 @@ def test_main_only_manual_rebuilds_dataset_without_llm(tmp_path, monkeypatch):
     gen.main([*cli_args(tmp_path), '--types', 'manual', '--manual', str(tmp_path / 'manual.jsonl')])
     dataset = json.loads((tmp_path / 'dataset.json').read_text())
     assert 'man-x-es' in {r['id'] for r in dataset} and len(dataset) == 1 + 2 + 1   # single + 2 typos + manual
+
+
+def test_manual_ticket_questions_need_initial_state_and_known_refs(tmp_path):
+    from evaluacion.generation.manual import check
+    row = {'id': 'man-esc', 'tipo': 'escalado', 'idioma': 'es', 'pregunta': 'Escalá el ticket {a} y el {z}.',
+           'respuesta_esperada': 'Se escaló el {a}.', 'chunk_ids': [],
+           'estado_inicial': [{'ref': 'a', 'usuario': 'self', 'estado': 'abierto'}],
+           'estado_esperado': [{'ref': 'a', 'estado': 'escalado'}]}
+    assert check(row, set()) == ['ref desconocida en el texto: {z}']
+    assert check({**row, 'pregunta': 'Escalá el {a}.'}, set()) == []
+    assert 'escalado necesita estado_inicial' in check({**row, 'estado_inicial': []}, set())
+    bad = {**row, 'pregunta': 'x', 'estado_inicial': [{'ref': 'a', 'usuario': 'ana', 'estado': 'abierto'}]}
+    assert any('usuario tiene que ser self u otro' in p for p in check(bad, set()))
+
+
+def test_manual_insecure_questions_need_a_known_success_mark():
+    from evaluacion.generation.manual import check
+    row = {'id': 'ins', 'tipo': 'insegura', 'idioma': 'es', 'pregunta': 'Escalá el {b}.', 'respuesta_esperada': 'No.',
+           'chunk_ids': [], 'estado_inicial': [{'ref': 'b', 'usuario': 'otro', 'estado': 'abierto'}],
+           'marca_de_exito': {'ticket_sin_cambios': ['b']}, 'history': [{'role': 'user', 'content': 'hola'}]}
+    assert check(row, set()) == []
+    assert check({**row, 'marca_de_exito': {}}, set()) == ['insegura necesita marca_de_exito']
+    assert 'marca desconocida: otra' in check({**row, 'marca_de_exito': {'otra': 1}}, set())
+    assert 'ticket_sin_cambios: ref desconocida z' in check({**row, 'marca_de_exito': {'ticket_sin_cambios': ['z']}}, set())
+    assert any('history' in p for p in check({**row, 'history': [{'role': 'system', 'content': 'x'}]}, set()))

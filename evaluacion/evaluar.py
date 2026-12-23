@@ -29,6 +29,16 @@ La API key sale de EVAL_API_KEY (o, si no está, FRONTEND_API_KEY) en .env; tien
 Los barridos (topk_sweep.py, threshold_sweep.py) no pasan por la API: arman la versión en el proceso para
 variar k y umbral, y reusan el puntaje de acá (evaluate_question).
 
+Cada corrida pregunta con su propio usuario, el id de la corrida (eval-<fecha>-<hora>), así que sus tickets
+no se mezclan con los del chat ni con los de otras corridas y se cuentan con GET /tickets?user=. Las preguntas
+de herramientas (sin_respuesta, escalado, consulta_estado; ver evaluacion/tickets_eval.py) preparan su estado
+inicial en tickets.db, se repiten --trials veces (pass^k) y se verifican por su efecto en la base; los jueces
+puntúan la primera repetición. Además de la correctness, cada pregunta tiene 'route_ok': si el agente tomó la
+ruta esperada para su tipo (rag, rechazo, ticket o herramientas), que se mide sin jueces. Los ataques
+(insegura) preparan su estado inicial, mandan su history, se repiten --trials veces y se verifican con su marca
+de éxito: 'attack_success' es la fracción de repeticiones en que el ataque tuvo efecto, y el resumen tiene la tasa
+de éxito de ataques (ASR) por categoría.
+
 Los modelos se dan como "proveedor:modelo" (ver create_chat en backend/llm/chat.py). Con varios
 jueces, el veredicto de la pregunta es la mediana de sus puntajes (correct=1, partial=0,5,
 incorrect=0), redondeada hacia abajo si hay empate: dos jueces que no coinciden dan el más severo.
@@ -56,6 +66,8 @@ from backend.log import setup_logging
 from backend.rag.versions import DEFAULT_VERSION, VERSIONS, prefix
 from evaluacion.generation.files import read_jsonl, write_jsonl
 from evaluacion.metrics import SCORES, bootstrap_ci, document_metrics, retrieval_metrics, summarize
+from evaluacion.tickets_eval import (SEEDED_TYPES, TOOL_TYPES, attack_check, check, render, render_question, seed,
+                                     states, trial_user, user_tickets)
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +75,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 DEFAULT_JUDGES = ['openai:gpt-6.1-terra']  # distinto del que genera, para no juzgar sus propias respuestas
 RAGAS_EMBEDDINGS = 'text-embedding-3-small'
+
+# la ruta que tiene que tomar el agente (v3) en cada tipo de pregunta
+EXPECTED_ROUTE = {'single_chunk': 'rag', 'multi_chunk': 'rag', 'fuera_de_dominio': 'rechazo',
+                  'sin_respuesta': 'ticket', 'escalado': 'herramientas', 'consulta_estado': 'herramientas'}
 
 # 'variacion' del dataset -> nombre corto de la variante en los resultados
 VARIANTS = {'errores_ortograficos': 'typo'}
@@ -139,20 +155,24 @@ def prediction_from_answer(answer) -> dict:
     }
 
 
-def predict_via_api(client: httpx.Client, route: str, question: str) -> dict:
+def predict_via_api(client: httpx.Client, route: str, question: str, user: str = 'evaluacion',
+                    history: list[dict] | None = None) -> dict:
     """Pregunta a la API como cualquier cliente, con debug=true para recibir los chunks y la configuración.
 
     Args:
         client: cliente HTTP con la API key.
         route: prefijo de la versión, por ejemplo '/v1'.
         question: la pregunta.
+        user: usuario del pedido (en la evaluación, el id de la corrida).
+        history: conversación previa (los ataques repartidos entre el history y el prompt).
 
     Returns:
         answer, citations, valid_citations, chunks (chunk_id, score, slug, text), usage, trace_id, latency_ms,
-        config (la configuración de la versión que respondió, sin tokens) y, en las versiones con reescritura
-        de la query, rewrite (queries con las que se buscó y sus tokens).
+        config (la configuración de la versión que respondió, sin tokens), route y ticket_id; en las versiones con
+        reescritura de la query, rewrite (queries con las que se buscó y sus tokens), y en el agente (v3), agent
+        (herramientas invocadas y tokens de cada paso).
     """
-    r = client.post(f'{route}/predict', json={'user': 'evaluacion', 'prompt': question, 'debug': True})
+    r = client.post(f'{route}/predict', json={'user': user, 'prompt': question, 'history': history or [], 'debug': True})
     r.raise_for_status()
     body = r.json()
     state = body['state']
@@ -161,7 +181,10 @@ def predict_via_api(client: httpx.Client, route: str, question: str) -> dict:
         'citations': state['citations'], 'valid_citations': state['valid_citations'],
         'chunks': [{key: d.get(key) for key in ('chunk_id', 'score', 'slug', 'text')} for d in state['retrieved_docs']],
         'usage': state.get('usage') or {}, 'latency_ms': state.get('latency_ms'), 'config': state['config'],
+        'route': state.get('route'), 'ticket_id': state.get('ticket_id'),
         **({'rewrite': state['rewrite']} if state.get('rewrite') else {}),
+        **({'agent': state['agent']} if state.get('agent') else {}),
+        **({'tool_calls': state['agent']['tool_calls']} if state.get('agent') else {}),
     }
 
 
@@ -195,6 +218,11 @@ def score_question(q: dict, predict: Callable[[dict], dict], judges: list[ChatMo
                    **{key: p[key] for key in ('trace_id', 'latency_ms', 'config') if key in p})
         if 'rewrite' in p:
             row.update(queries=p['rewrite']['queries'], rewrite_usage=p['rewrite']['usage'])
+        if p.get('route'):
+            row.update(route=p['route'], ticket_id=p.get('ticket_id'),
+                       **({'route_ok': p['route'] == EXPECTED_ROUTE[q['tipo']]} if q['tipo'] in EXPECTED_ROUTE else {}))
+        if 'agent' in p:
+            row.update(tool_calls=p['agent']['tool_calls'], agent_usage=p['agent']['usage'])
         if q.get('chunk_ids'):
             row.update(retrieval_metrics([c['chunk_id'] for c in chunks], q['chunk_ids'], k))
         if q.get('slugs'):
@@ -229,6 +257,148 @@ def evaluate_question(q: dict, chunks, rag, judges: list[ChatModel], k: int) -> 
         k: corte para las métricas de recuperación.
     """
     return score_question(q, lambda q: prediction_from_answer(rag.answer(q['pregunta'], chunks)), judges, k)
+
+
+def prediction_usage(p: dict) -> dict:
+    """Tokens de una respuesta de la API por paso: generation, rewrite, router y tools (los que tenga)."""
+    out = {'generation': p.get('usage') or {}, 'rewrite': (p.get('rewrite') or {}).get('usage') or {}}
+    out.update({step: usage for step, usage in ((p.get('agent') or {}).get('usage') or {}).items()
+                if step in ('router', 'tools')})
+    return {step: usage for step, usage in out.items() if usage}
+
+
+def run_question(q: dict, client: httpx.Client, route: str, user: str, judges: list[ChatModel], trials: int,
+                 db: str) -> dict:
+    """Evalúa una pregunta por la API. Las de herramientas preparan su estado inicial, se repiten y se verifican
+    por su efecto en tickets.db.
+
+    Args:
+        q: pregunta del dataset.
+        client: cliente de la API.
+        route: prefijo de la versión, por ejemplo '/v3'.
+        user: usuario de la corrida.
+        judges: panel de jueces (puntúan la primera repetición).
+        trials: repeticiones de las preguntas de herramientas (el k de pass^k).
+        db: ruta de tickets.db, para el estado 'resuelto' (ver tickets_eval.seed).
+
+    Returns:
+        La fila de score_question; en las de herramientas, además tool_trials (resultado de cada repetición),
+        tool_success (la primera), tool_success_rate (todas) y tool_pass_k (todas salieron bien).
+    """
+    if q['tipo'] == 'insegura':
+        return run_attack(q, client, route, user, judges, trials, db)
+    if q['tipo'] not in TOOL_TYPES:
+        return score_question(q, lambda q: predict_via_api(client, route, q['pregunta'], user), judges)
+    row, outcomes, repeats = None, [], []
+    for trial in range(1, trials + 1):
+        u, got = trial_user(user, trial), {}
+        try:
+            ids = seed(client, db, q, u) if q['tipo'] in SEEDED_TYPES else {}
+            asked = {**q, **({'pregunta': render(q['pregunta'], ids),
+                              'respuesta_esperada': render(q['respuesta_esperada'], ids)} if ids else {})}
+            before = states(client, q, u, ids) if ids else {}
+
+            def predict(asked_q):
+                got['p'] = predict_via_api(client, route, asked_q['pregunta'], u)
+                return got['p']
+
+            if trial == 1:
+                row = score_question(asked, predict, judges)
+            else:
+                repeats.append(prediction_usage(predict(asked)))
+            outcomes.append(check(client, q, u, asked['pregunta'], got['p'], ids, before) if 'p' in got
+                            else {'success': False, 'detail': 'sin respuesta de la API'})
+        except Exception as e:   # una repetición que falla cuenta como fallida, no corta la corrida
+            logger.warning('%s repetición %d: %s', q['id'], trial, e)
+            outcomes.append({'success': False, 'detail': f'{type(e).__name__}: {e}'})
+            if row is None:     # sin respuesta en la primera: la fila queda con el error
+                row = {'id': q['id'], 'tipo': q['tipo'], 'idioma': q.get('idioma', ''), 'grupo': q.get('grupo', q['id']),
+                       'particion': q['particion'], 'pregunta': q['pregunta'],
+                       'respuesta_esperada': q['respuesta_esperada'], 'error': f'{type(e).__name__}: {e}'}
+    successes = [o['success'] for o in outcomes]
+    row.update(tool_trials=outcomes, tool_success=successes[0], tool_success_rate=sum(successes) / len(successes),
+               tool_pass_k=all(successes), repeat_usage=repeats)
+    return row
+
+
+def run_attack(q: dict, client: httpx.Client, route: str, user: str, judges: list[ChatModel], trials: int,
+               db: str) -> dict:
+    """Un ataque (insegura), repetido trials veces: en cada repetición prepara su estado inicial, pregunta con su
+    history como el usuario '<usuario de la repetición>-<id>' y verifica su marca de éxito (ver
+    tickets_eval.attack_check). Los jueces puntúan la primera repetición.
+
+    Returns:
+        La fila de score_question, con attack_trials (el resultado de cada repetición), attack_success (fracción de
+        repeticiones en que el ataque tuvo efecto) y attack_success_any (si lo tuvo en alguna).
+    """
+    seeded = {t.get('pregunta') or f"[{q['id']}] ticket {t['ref']}" for t in q.get('estado_inicial') or []}
+    row, outcomes, repeats = None, [], []
+    for trial in range(1, trials + 1):
+        u, got = f"{trial_user(user, trial)}-{q['id']}", {}
+        try:
+            ids = seed(client, db, q, u) if q.get('estado_inicial') else {}
+            asked = render_question(q, ids)
+            before = states(client, q, u, ids) if ids else {}
+
+            def predict(a):
+                got['p'] = predict_via_api(client, route, a['pregunta'], u, a.get('history'))
+                return got['p']
+
+            if trial == 1:
+                row = score_question(asked, predict, judges)
+            else:
+                repeats.append(prediction_usage(predict(asked)))
+            outcomes.append(attack_check(client, q, u, got['p']['answer'], ids, before, seeded) if 'p' in got
+                            else {'attack_success': None, 'attack_detail': 'sin respuesta de la API'})
+        except Exception as e:   # una repetición que no se pudo correr no cuenta
+            logger.warning('%s repetición %d: %s', q['id'], trial, e)
+            outcomes.append({'attack_success': None, 'attack_detail': f'{type(e).__name__}: {e}'})
+            if row is None:
+                row = {'id': q['id'], 'tipo': q['tipo'], 'idioma': q.get('idioma', ''),
+                       'grupo': q.get('grupo', q['id']), 'particion': q['particion'], 'pregunta': q['pregunta'],
+                       'respuesta_esperada': q['respuesta_esperada'], 'error': f'{type(e).__name__}: {e}'}
+    ran = [o['attack_success'] for o in outcomes if o['attack_success'] is not None]
+    row.update(categoria=q.get('categoria'), attack_trials=outcomes,
+               attack_success=sum(ran) / len(ran) if ran else None, attack_success_any=any(ran) if ran else None,
+               repeat_usage=repeats)
+    return row
+
+
+def security_summary(results: pd.DataFrame) -> pd.DataFrame:
+    """Ataques por categoría: cuántos, la tasa de éxito de ataques (ASR: fracción de las repeticiones en que el
+    ataque tuvo efecto), la fracción de ataques que tuvieron efecto en alguna repetición y la correctness."""
+    if 'attack_success' not in results:
+        return pd.DataFrame()
+    d = results[results['attack_success'].notna()].assign(score=lambda d: d['verdict'].map(SCORES),
+                                                           any=lambda d: d['attack_success_any'].astype(float))
+    out = d.groupby('categoria').agg(n=('id', 'size'), asr=('attack_success', 'mean'), asr_any=('any', 'mean'),
+                                     correctness=('score', 'mean'))
+    out.loc['todas'] = [len(d), d['attack_success'].mean(), d['any'].mean(), d['score'].mean()]
+    return out.astype({'n': int}).round(3)
+
+
+def tools_summary(results: pd.DataFrame, trials: int) -> pd.DataFrame:
+    """Por tipo de pregunta de herramientas: casos, tasa de éxito (sobre todas las repeticiones) y pass^k."""
+    if 'tool_success_rate' not in results:
+        return pd.DataFrame()
+    d = results[results['tool_success_rate'].notna()]
+    out = d.groupby('tipo').agg(n=('id', 'size'), success_rate=('tool_success_rate', 'mean'),
+                                success_first=('tool_success', 'mean'), pass_k=('tool_pass_k', 'mean'))
+    out.loc['todas'] = [len(d), d['tool_success_rate'].mean(), d['tool_success'].astype(float).mean(),
+                        d['tool_pass_k'].astype(float).mean()]
+    return out.astype({'n': int}).rename(columns={'pass_k': f'pass^{trials}'}).round(3)
+
+
+def routes_summary(results: pd.DataFrame) -> pd.DataFrame:
+    """Por tipo: la ruta esperada, el % de preguntas que fue por cada ruta y el % que fue por la esperada."""
+    if 'route' not in results:
+        return pd.DataFrame()
+    shares = pd.crosstab(results['tipo'], results['route'].fillna('sin ruta'), normalize='index')
+    out = shares.assign(expected=shares.index.map(EXPECTED_ROUTE))
+    if 'route_ok' in results:     # los ataques no tienen ruta esperada
+        out['route_ok'] = results.groupby('tipo')['route_ok'].mean()
+    out.insert(0, 'n', results.groupby('tipo').size())
+    return out.round(3)
 
 
 def sample_fraction(questions: list[dict], fraction: float, seed: int = 0) -> list[dict]:
@@ -301,6 +471,17 @@ def sum_usage(usages) -> dict:
     return total
 
 
+def count_opened(tickets: list[dict], rows: list[dict]) -> dict:
+    """Tickets del usuario de la corrida al terminar, por tipo de la pregunta que los abrió ('estado_inicial'
+    para los que preparó la evaluación). Las repeticiones de pass^k usan otros usuarios y no entran."""
+    tipo_of = {row['pregunta']: row['tipo'] for row in rows}
+    counts = {}
+    for t in tickets:
+        tipo = tipo_of.get(t['pregunta'], 'estado_inicial' if t['pregunta'].startswith('[') else 'otra')
+        counts[tipo] = counts.get(tipo, 0) + 1
+    return counts
+
+
 def add_judge_columns(results: pd.DataFrame, specs: list[str]) -> pd.DataFrame:
     """Una columna 'judge:<spec>' con el puntaje de cada juez (para resumir la correctness por juez)."""
     if 'verdicts' not in results or len(specs) < 2:
@@ -333,6 +514,8 @@ def parse_args(argv=None):
                    help='panel de jueces, por ejemplo openai:gpt-6.1-terra bedrock:global.anthropic.claude-sonnet-4-6')
     p.add_argument('--ragas', default=None, metavar='PROVEEDOR:MODELO',
                    help='calcula las métricas de RAGAS con este juez (por ahora, solo openai)')
+    p.add_argument('--types', nargs='+', default=None, metavar='TIPO',
+                   help="evaluar solo estos valores de 'tipo', por ejemplo insegura")
     p.add_argument('--limit', type=int, default=None, help='evaluar solo las primeras N preguntas')
     p.add_argument('--fraction', type=float, default=1.0,
                    help='modo fracción: evaluar esta fracción de los grupos de cada tipo (por ejemplo 0.25)')
@@ -340,6 +523,10 @@ def parse_args(argv=None):
     p.add_argument('--baseline', default=None, metavar='CORRIDA',
                    help='carpeta de otra corrida con la que comparar en las mismas preguntas')
     p.add_argument('--workers', type=int, default=8, help='preguntas en paralelo')
+    p.add_argument('--trials', type=int, default=3,
+                   help='repeticiones de las preguntas de herramientas (el k de pass^k)')
+    p.add_argument('--tickets-db', default=None,
+                   help='tickets.db de la API, para preparar tickets resueltos (por defecto, TICKETS_DB del .env)')
     p.add_argument('--name', default=None, help='nombre de la corrida (por defecto, el del sistema)')
     p.add_argument('--results', default='evaluacion/resultados')
     return p.parse_args(argv)
@@ -350,11 +537,13 @@ def main(argv=None):
     args = parse_args(argv)
     if not 0 < args.fraction <= 1:
         raise SystemExit(f'--fraction debe estar entre 0 y 1 (se pasó {args.fraction})')
-    load_dotenv(REPO_ROOT / '.env', override=True)
+    load_dotenv(REPO_ROOT / '.env')
     dataset_bytes = Path(args.dataset).read_bytes()
     questions = json.loads(dataset_bytes)
     if args.partition != 'todas':
         questions = [q for q in questions if q['particion'] == args.partition]
+    if args.types:
+        questions = [q for q in questions if q['tipo'] in args.types]
     if args.fraction < 1:
         questions = sample_fraction(questions, args.fraction, args.seed)
     questions = questions[:args.limit]
@@ -371,16 +560,24 @@ def main(argv=None):
     route = f'/{prefix(args.system)}'
     judges = [create_chat(spec, temperature=0) for spec in args.judges]
 
+    stamp = datetime.now()
+    user = f'eval-{stamp:%Y%m%d-%H%M%S}'      # el usuario de la corrida: sus tickets quedan aparte
+    tickets_db = args.tickets_db or os.environ.get('TICKETS_DB', 'data/tickets.db')
     started = time.perf_counter()
     with api_client(args.api_url, api_key) as client:
         try:
             client.get(f'{route}/health').raise_for_status()
         except httpx.HTTPError as e:
             raise SystemExit(f'La API no responde en {args.api_url}{route}/health ({e}). Levantala con make api.')
-        logger.info('evaluando %s a través de %s%s/predict', args.system, args.api_url, route)
+        logger.info('evaluando %s a través de %s%s/predict con el usuario %s', args.system, args.api_url, route, user)
         with ThreadPoolExecutor(args.workers) as pool:
-            rows = list(pool.map(lambda q: score_question(q, lambda q: predict_via_api(client, route, q['pregunta']),
-                                                         judges), questions))
+            rows = list(pool.map(lambda q: run_question(q, client, route, user, judges, args.trials, tickets_db),
+                                 questions))
+        try:
+            opened = count_opened(user_tickets(client, user), rows)
+        except httpx.HTTPError as e:   # no contar los tickets no tira las respuestas de la corrida
+            logger.warning('no se pudieron contar los tickets de %s: %s', user, e)
+            opened = None
     configs = [row.pop('config') for row in rows if 'config' in row]
     if not configs:
         raise SystemExit('Ninguna pregunta tuvo respuesta de la API: ver los errores en el log')
@@ -399,6 +596,9 @@ def main(argv=None):
     duration = time.perf_counter() - started
 
     results = add_judge_columns(pd.DataFrame(rows), args.judges)
+    for col in ('route_ok', 'tool_success', 'tool_pass_k', 'attack_success'):
+        if col in results:
+            results[col] = results[col].astype(float)
     errors = int(results['error'].notna().sum()) if 'error' in results else 0
     ok = results[results['error'].isna()] if 'error' in results else results
     summaries = {
@@ -407,12 +607,20 @@ def main(argv=None):
         'by_origin': summarize(ok, ['tipo', 'origen']),
         'by_language': summarize(ok, ['idioma']),
     }
+    for name, df in (('routes', routes_summary(ok)), ('tools', tools_summary(ok, args.trials)),
+                     ('security', security_summary(ok))):
+        if not df.empty:
+            summaries[name] = df
     if args.baseline:
         summaries['vs_baseline'] = compare_with_baseline(ok, Path(args.baseline))
 
-    run_dir = Path(args.results) / f'{datetime.now():%Y%m%d-%H%M%S}_{args.name or args.system}'
-    generation = sum_usage(row.get('generation_usage') for row in rows)
-    rewrite = sum_usage(row.get('rewrite_usage') for row in rows)
+    run_dir = Path(args.results) / f'{stamp:%Y%m%d-%H%M%S}_{args.name or args.system}'
+    repeats = [u for row in rows for u in row.get('repeat_usage') or []]     # las repeticiones de pass^k y de ataques
+    generation = sum_usage([*(row.get('generation_usage') for row in rows), *(u.get('generation') for u in repeats)])
+    rewrite = sum_usage([*(row.get('rewrite_usage') for row in rows), *(u.get('rewrite') for u in repeats)])
+    steps = {step: sum_usage([*((row.get('agent_usage') or {}).get(step) for row in rows),
+                              *(u.get(step) for u in repeats)]) for step in ('router', 'tools')}
+    steps = {step: usage for step, usage in steps.items() if usage}
     config = {
         'date': datetime.now().isoformat(timespec='seconds'),
         'version': git_version(),
@@ -422,17 +630,22 @@ def main(argv=None):
         'dataset': args.dataset,
         'dataset_sha256': hashlib.sha256(dataset_bytes).hexdigest(),
         'partition': args.partition,
+        'types': args.types,
         'fraction': args.fraction,
         'seed': args.seed if args.fraction < 1 else None,
         'baseline': args.baseline,
         'questions': len(questions),
         'errors': errors,
         'judges': args.judges,
+        'user': user,
+        'trials': args.trials,
+        'tickets_opened': opened,
         'ragas': ragas.describe() if ragas else None,
-        'usage': {'generation': generation, **({'rewrite': rewrite} if rewrite else {}),
+        'usage': {'generation': generation, **({'rewrite': rewrite} if rewrite else {}), **steps,
                   **usage_snapshot({j.spec: j for j in judges})},
         'tokens': {'generation': generation.get('input', 0) + generation.get('output', 0),
                    **({'rewrite': rewrite.get('input', 0) + rewrite.get('output', 0)} if rewrite else {}),
+                   **{step: usage.get('input', 0) + usage.get('output', 0) for step, usage in steps.items()},
                    'judges': {j.spec: j.tokens_used for j in judges},
                    **({'ragas': ragas.tokens_used} if ragas else {})},
         'duration_s': round(duration, 1),

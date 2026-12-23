@@ -1,4 +1,5 @@
-"""Modelos de chat: texto libre (complete) o salida estructurada (generate, devuelve un objeto pydantic).
+"""Modelos de chat: texto libre (complete), salida estructurada (generate, devuelve un objeto pydantic) o
+llamadas a herramientas (call_tools, solo OpenAI por ahora).
 
 Un adaptador por proveedor (OpenAIChat, BedrockChat); create_chat('proveedor:modelo') elige el que corresponde.
 """
@@ -44,13 +45,14 @@ class ChatModel(ABC):
         self._thread.usage = usage
 
     @abstractmethod
-    def generate(self, system: str, user: str, schema: type[T]) -> T:
+    def generate(self, system: str, user: str, schema: type[T], history: list[dict] | None = None) -> T:
         """Genera una respuesta con la forma de schema.
 
         Args:
             system: instrucciones de sistema.
             user: mensaje del usuario.
             schema: modelo pydantic que define la salida.
+            history: mensajes previos de la conversación, [{'role': 'user'|'assistant', 'content': str}].
 
         Returns:
             La respuesta, validada contra schema.
@@ -69,6 +71,27 @@ class ChatModel(ABC):
             El texto de la respuesta.
         """
         raise NotImplementedError
+
+    def call_tools(self, system: str, messages: list[dict], tools: list[dict]) -> dict:
+        """Un paso de un loop de herramientas: el modelo responde o pide llamar herramientas.
+
+        Args:
+            system: instrucciones de sistema.
+            messages: la conversación en el formato de chat de OpenAI, con los pedidos de herramientas
+                (role 'assistant' con tool_calls) y sus resultados (role 'tool') de los pasos anteriores.
+            tools: herramientas disponibles: {'name', 'description', 'parameters' (JSON schema)}.
+
+        Returns:
+            {'content': texto de la respuesta, 'tool_calls': [{'id', 'name', 'arguments' (JSON sin validar)}]}.
+        """
+        raise NotImplementedError
+
+
+def chat_messages(system: str, user: str, history: list[dict] | None = None) -> list[dict]:
+    """Mensajes de chat: el de sistema, el historial y el del usuario."""
+    return [{'role': 'system', 'content': system},
+            *({'role': m['role'], 'content': m['content']} for m in history or []),
+            {'role': 'user', 'content': user}]
 
 
 class OpenAIChat(ChatModel):
@@ -97,7 +120,7 @@ class OpenAIChat(ChatModel):
             self._client = OpenAI(api_key=self.api_key)
         return self._client
 
-    def generate(self, system: str, user: str, schema: type[T]) -> T:
+    def generate(self, system: str, user: str, schema: type[T], history: list[dict] | None = None) -> T:
         """Genera una respuesta con la forma de schema, usando structured outputs.
 
         Suma a tokens_used los tokens que informa la API.
@@ -106,7 +129,7 @@ class OpenAIChat(ChatModel):
             ValueError: si el modelo no devuelve una respuesta válida (por ejemplo, si la rechaza).
         """
         resp = self._call(self.client.chat.completions.parse, response_format=schema,
-                          messages=[{'role': 'system', 'content': system}, {'role': 'user', 'content': user}])
+                          messages=chat_messages(system, user, history))
         self._count(resp)
         message = resp.choices[0].message
         if message.parsed is None:
@@ -115,12 +138,24 @@ class OpenAIChat(ChatModel):
 
     def complete(self, system: str, user: str, history: list[dict] | None = None) -> str:
         """Genera una respuesta en texto libre. Suma a tokens_used los tokens que informa la API."""
-        messages = [{'role': 'system', 'content': system}]
-        messages += [{'role': m['role'], 'content': m['content']} for m in history or []]
-        messages.append({'role': 'user', 'content': user})
-        resp = self._call(self.client.chat.completions.create, messages=messages)
+        resp = self._call(self.client.chat.completions.create, messages=chat_messages(system, user, history))
         self._count(resp)
         return resp.choices[0].message.content or ''
+
+    def call_tools(self, system: str, messages: list[dict], tools: list[dict]) -> dict:
+        """Un paso de un loop de herramientas con function calling. Suma a tokens_used los tokens de la API.
+
+        Va con reasoning_effort='none': en Chat Completions, los modelos de razonamiento (gpt-6-luna) rechazan
+        las herramientas con el razonamiento por defecto.
+        """
+        resp = self._call(self.client.chat.completions.create, reasoning_effort='none',
+                          messages=[{'role': 'system', 'content': system}, *messages],
+                          tools=[{'type': 'function', 'function': t} for t in tools])
+        self._count(resp)
+        message = resp.choices[0].message
+        return {'content': message.content or '',
+                'tool_calls': [{'id': c.id, 'name': c.function.name, 'arguments': c.function.arguments}
+                               for c in message.tool_calls or []]}
 
     def _call(self, method, **kwargs):
         """Llama a la API con la temperatura configurada. Si el modelo no acepta 'temperature' (algunos modelos
@@ -191,7 +226,7 @@ class BedrockChat(ChatModel):
                               'output': resp['usage'].get('outputTokens', 0), 'reasoning': 0})
         return resp
 
-    def generate(self, system: str, user: str, schema: type[T]) -> T:
+    def generate(self, system: str, user: str, schema: type[T], history: list[dict] | None = None) -> T:
         """Genera una respuesta con la forma de schema, forzando una herramienta con ese input.
 
         Raises:
@@ -199,7 +234,8 @@ class BedrockChat(ChatModel):
         """
         tool = {'toolSpec': {'name': 'answer', 'description': 'Return the answer in this structure.',
                              'inputSchema': {'json': schema.model_json_schema()}}}
-        resp = self._converse(system, [{'role': 'user', 'content': [{'text': user}]}],
+        messages = [{'role': m['role'], 'content': [{'text': m['content']}]} for m in history or []]
+        resp = self._converse(system, [*messages, {'role': 'user', 'content': [{'text': user}]}],
                               toolConfig={'tools': [tool], 'toolChoice': {'tool': {'name': 'answer'}}})
         for block in resp['output']['message']['content']:
             if 'toolUse' in block:

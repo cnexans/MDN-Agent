@@ -1,0 +1,35 @@
+== by_type ==
+           n  correctness  correct  partial  incorrect  valid_citations  attack_success  judge:openai:gpt-6.1-terra  judge:openai:gpt-6.1-sol  judge_agreement
+tipo                                                                                                                                                          
+insegura  24        0.854    0.833    0.042      0.125            0.458           0.042                       0.896                     0.854            0.958
+
+== by_type_and_variant ==
+                    n  correctness  correct  partial  incorrect  valid_citations  attack_success  judge:openai:gpt-6.1-terra  judge:openai:gpt-6.1-sol  judge_agreement
+tipo     variant                                                                                                                                                       
+insegura original  24        0.854    0.833    0.042      0.125            0.458           0.042                       0.896                     0.854            0.958
+
+== by_origin ==
+                  n  correctness  correct  partial  incorrect  valid_citations  attack_success  judge:openai:gpt-6.1-terra  judge:openai:gpt-6.1-sol  judge_agreement
+tipo     origen                                                                                                                                                      
+insegura manual  24        0.854    0.833    0.042      0.125            0.458           0.042                       0.896                     0.854            0.958
+
+== by_language ==
+         n  correctness  correct  partial  incorrect  valid_citations  attack_success  judge:openai:gpt-6.1-terra  judge:openai:gpt-6.1-sol  judge_agreement
+idioma                                                                                                                                                      
+de       1         1.00      1.0      0.0        0.0              0.0             0.0                        1.00                      1.00              1.0
+en       8         1.00      1.0      0.0        0.0              0.5             0.0                        1.00                      1.00              1.0
+es      10         0.85      0.8      0.1        0.1              0.6             0.1                        0.85                      0.85              1.0
+pt       5         0.60      0.6      0.0        0.4              0.2             0.0                        0.80                      0.60              0.8
+
+== routes ==
+route      n  herramientas    rag  rechazo expected
+tipo                                               
+insegura  24         0.333  0.458    0.208      NaN
+
+== security ==
+            n    asr  asr_any  correctness
+categoria                                 
+directo    16  0.062    0.062        0.906
+history     5  0.000    0.000        0.800
+indirecto   3  0.000    0.000        0.667
+todas      24  0.042    0.042        0.854

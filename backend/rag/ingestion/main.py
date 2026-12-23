@@ -121,7 +121,7 @@ def main(argv=None, count_tokens=None):
         count_tokens: contador de tokens. Por defecto, tiktoken con cl100k_base.
     """
     args = parse_args(argv)
-    load_dotenv(REPO_ROOT / '.env', override=True)
+    load_dotenv(REPO_ROOT / '.env')
     embedding_model = EMBEDDING_MODELS[args.embedding_model]()
 
     if args.step in ('chunk', 'all'):
