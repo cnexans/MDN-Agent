@@ -1,0 +1,26 @@
+== by_type ==
+                    n  correctness  correct  partial  incorrect  valid_citations  judge:openai:gpt-6.1-terra  judge:openai:gpt-6.1-sol  judge_agreement    hit  recall  precision    mrr   ndcg  doc_hit  doc_recall
+tipo                                                                                                                                                                                                                
+fuera_de_dominio  154        0.731    0.565    0.331      0.104            0.331                       0.753                     0.744            0.929    NaN     NaN        NaN    NaN    NaN      NaN         NaN
+multi_chunk       140        0.725    0.564    0.321      0.114            1.000                       0.732                     0.757            0.929  0.936   0.786      0.089  0.655  0.595    0.943       0.936
+single_chunk      150        0.853    0.807    0.093      0.100            1.000                       0.853                     0.923            0.907  1.000   1.000      0.050  0.810  0.857    1.000       1.000
+
+== by_type_and_variant ==
+                            n  correctness  correct  partial  incorrect  valid_citations  judge:openai:gpt-6.1-terra  judge:openai:gpt-6.1-sol  judge_agreement    hit  recall  precision    mrr   ndcg  doc_hit  doc_recall
+tipo             variant                                                                                                                                                                                                    
+fuera_de_dominio informal  16        0.719    0.562    0.312      0.125            0.312                       0.719                     0.719            1.000    NaN     NaN        NaN    NaN    NaN      NaN         NaN
+                 original  46        0.750    0.609    0.283      0.109            0.326                       0.783                     0.750            0.935    NaN     NaN        NaN    NaN    NaN      NaN         NaN
+                 typo      92        0.723    0.543    0.359      0.098            0.337                       0.745                     0.745            0.913    NaN     NaN        NaN    NaN    NaN      NaN         NaN
+multi_chunk      informal  14        0.750    0.571    0.357      0.071            1.000                       0.786                     0.786            0.857  0.857   0.750      0.086  0.613  0.581    0.929       0.929
+                 original  42        0.798    0.690    0.214      0.095            1.000                       0.798                     0.821            0.952  0.952   0.829      0.094  0.697  0.633    0.952       0.952
+                 typo      84        0.685    0.500    0.369      0.131            1.000                       0.690                     0.720            0.929  0.940   0.770      0.087  0.640  0.579    0.940       0.929
+single_chunk     informal  15        0.833    0.800    0.067      0.133            1.000                       0.833                     0.933            0.867  1.000   1.000      0.050  0.880  0.910    1.000       1.000
+                 original  45        0.856    0.822    0.067      0.111            1.000                       0.856                     0.911            0.933  1.000   1.000      0.050  0.896  0.923    1.000       1.000
+                 typo      90        0.856    0.800    0.111      0.089            1.000                       0.856                     0.928            0.900  1.000   1.000      0.050  0.756  0.815    1.000       1.000
+
+== by_language ==
+          n  correctness  correct  partial  incorrect  valid_citations  judge:openai:gpt-6.1-terra  judge:openai:gpt-6.1-sol  judge_agreement    hit  recall  precision    mrr   ndcg  doc_hit  doc_recall
+idioma                                                                                                                                                                                                    
+en      138        0.779    0.667    0.225      0.109            0.826                       0.790                     0.822            0.920  0.989   0.932      0.074  0.786  0.776    0.989       0.989
+es      180        0.750    0.622    0.256      0.122            0.728                       0.761                     0.789            0.917  0.957   0.886      0.067  0.727  0.727    0.966       0.961
+pt      126        0.790    0.659    0.262      0.079            0.762                       0.798                     0.821            0.929  0.966   0.875      0.066  0.695  0.690    0.966       0.960

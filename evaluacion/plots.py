@@ -8,11 +8,12 @@
 Lee los resultados que ya están en evaluacion/resultados/ (no llama a ningún modelo) y escribe PNG:
 
     recall_at_k.png         recall@k por tipo, a nivel chunk y a nivel documento (barrido)
-    correctness_at_k.png    corrección por tipo y tokens de generación por k (barrido)
+    correctness_at_k.png    correctness por tipo y tokens de generación por k (barrido)
     recall_by_origin.png    recall de multi_chunk según cómo se generó la pregunta (prueba)
-    paired_difference.png   diferencia pareada de corrección entre dos k, con IC bootstrap al 95% (prueba)
-    judges.png              corrección según cada juez y acuerdo entre jueces, por tipo (prueba, con 2+ jueces)
-    threshold.png           similitud del primer chunk y corrección según el umbral de relevancia (barrido del umbral)
+    paired_difference.png   diferencia pareada de correctness entre dos k, con IC bootstrap al 95% (prueba)
+    judges.png              correctness según cada juez y acuerdo entre jueces, por tipo (prueba, con 2+ jueces)
+    results.png             veredictos por tipo y correctness por variante en la última corrida en prueba
+    threshold.png           similitud del primer chunk y correctness según el umbral de relevancia (barrido del umbral)
 
 Por defecto usa los barridos del sistema hechos sobre el evaluacion/dataset.json actual (mismo
 sha256) con el mismo panel de jueces que el barrido más reciente, y para la comparación las dos
@@ -29,6 +30,7 @@ import matplotlib
 
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt  # noqa: E402
+import matplotlib.ticker  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
@@ -84,8 +86,6 @@ def find_compare(results: Path, system: str, dataset_sha: str) -> list[Path]:
             continue
         c = read_config(d)
         if c.get('system') != system or c.get('dataset_sha256') != dataset_sha or c.get('partition') != 'prueba':
-            continue
-        if c.get('min_score'):        # las corridas con umbral se comparan aparte (find_threshold_compare)
             continue
         panel = panel or judges_of(c)
         if judges_of(c) == panel:
@@ -149,7 +149,7 @@ def plot_recall(retrieval: pd.DataFrame, best_k, partition: str, system: str, ou
 
 
 def plot_correctness(answers: pd.DataFrame, tokens: pd.Series, best_k, partition: str, out: Path):
-    """Corrección por tipo según k, y al lado los tokens de generación por k (dos gráficos, un eje cada uno)."""
+    """correctness por tipo según k, y al lado los tokens de generación por k (dos gráficos, un eje cada uno)."""
     scored = answers.assign(score=answers['verdict'].map(SCORES))
     means = scored.groupby(['tipo', 'k'])['score'].mean()
     overall = scored.groupby('k')['score'].mean()
@@ -161,9 +161,9 @@ def plot_correctness(answers: pd.DataFrame, tokens: pd.Series, best_k, partition
     ax.plot(overall.index, overall.values, color=TEXT, linewidth=1.5, linestyle=(0, (1, 2)), label='todas')
     mark_best_k(ax, best_k)
     ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.16), ncol=4, columnspacing=1.2)
-    ax.set(xlabel='k', ylabel='corrección media (correct=1, partial=0,5)', ylim=(min(0.7, means.min() - 0.03), 1.01),
+    ax.set(xlabel='k', ylabel='correctness (correct=1, partial=0,5)', ylim=(min(0.7, means.min() - 0.03), 1.01),
            xticks=sorted(answers['k'].unique()))
-    ax.set_title(f'Corrección según k (partición {partition})')
+    ax.set_title(f'correctness según k (partición {partition})')
 
     positions = np.arange(len(tokens))
     ax2.bar(positions, tokens.values / 1e6, color=NEUTRAL, width=0.6)
@@ -181,6 +181,62 @@ def plot_correctness(answers: pd.DataFrame, tokens: pd.Series, best_k, partition
 def load_run(run_dir: Path) -> pd.DataFrame:
     """answers.jsonl de una corrida de evaluar.py, indexado por id."""
     return pd.DataFrame(read_jsonl(run_dir / 'answers.jsonl')).set_index('id')
+
+
+def find_latest_run(results: Path, system: str, dataset_sha: str) -> Path | None:
+    """La corrida de evaluar.py más reciente del sistema en prueba sobre el dataset."""
+    runs = [d for d in sorted(results.iterdir()) if (d / 'answers.jsonl').exists()
+            and read_config(d).get('system') == system and read_config(d).get('dataset_sha256') == dataset_sha
+            and read_config(d).get('partition') == 'prueba']
+    return runs[-1] if runs else None
+
+
+# Veredictos: rampa ordinal de un solo tono (validada), oscuro = mejor.
+VERDICT_COLORS = {'correct': '#0f4a96', 'partial': '#338ced', 'incorrect': '#84b9f3'}
+
+
+def plot_results(run: Path, out: Path):
+    """Resultado de una corrida en prueba: reparto de veredictos por tipo y correctness por variante."""
+    config = read_config(run)
+    df = load_run(run)
+    df = df[df['verdict'].notna()]
+    types = ['single_chunk', 'multi_chunk', 'fuera_de_dominio']
+    fig, (ax, ax2) = plt.subplots(1, 2, figsize=(11, 3.6), gridspec_kw={'width_ratios': [3, 2], 'wspace': 0.4})
+
+    rows = [('todas', df)] + [(LABELS[t], df[df['tipo'] == t]) for t in types]
+    for y, (name, part) in enumerate(rows):
+        left = 0
+        for verdict, color in VERDICT_COLORS.items():
+            share = part['verdict'].eq(verdict).mean()
+            ax.barh(y, share, left=left, color=color, height=0.6, edgecolor='white', linewidth=2,
+                    label=verdict if y == 0 else None)
+            if share >= 0.06:
+                ax.annotate(f'{share:.0%}', (left + share / 2, y), ha='center', va='center', fontsize=8,
+                            color='white' if verdict != 'incorrect' else TEXT)
+            left += share
+        ax.annotate(f"{part['verdict'].map(SCORES).mean():.3f}", (1, y), xytext=(6, 0), textcoords='offset points',
+                    va='center', fontsize=9, color=TEXT)
+    ax.set_yticks(range(len(rows)), [f'{name} (n={len(part)})' for name, part in rows])
+    ax.invert_yaxis()
+    ax.set(xlim=(0, 1), xlabel='preguntas (a la derecha, correctness)')
+    ax.xaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1))
+    ax.grid(axis='y', visible=False)
+    ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.22), ncol=3)
+    ax.set_title(f"Veredictos por tipo ({config['system']}, prueba)")
+
+    variants = [v for v in ['original', 'typo', 'informal'] if v in set(df['variant'])]
+    width = 0.8 / len(types)
+    for i, t in enumerate(types):
+        means = [df.loc[(df['tipo'] == t) & (df['variant'] == v), 'verdict'].map(SCORES).mean() for v in variants]
+        x = np.arange(len(variants)) + (i - (len(types) - 1) / 2) * width
+        ax2.bar(x, means, width=width * 0.9, color=COLORS[t], label=LABELS[t])
+    ax2.set_xticks(range(len(variants)), variants)
+    ax2.set(ylim=(0, 1.05), ylabel='correctness')
+    ax2.grid(axis='x', visible=False)
+    ax2.legend(loc='upper center', bbox_to_anchor=(0.5, -0.14), ncol=3, columnspacing=1)
+    ax2.set_title('correctness por variante de la pregunta')
+    fig.savefig(out / 'results.png')
+    plt.close(fig)
 
 
 def plot_recall_by_origin(runs: list[Path], out: Path):
@@ -216,7 +272,7 @@ def plot_recall_by_origin(runs: list[Path], out: Path):
 
 
 def plot_judges(run: Path, out: Path) -> bool:
-    """Corrección según cada juez y según el panel, y % de acuerdo, por tipo. False si hay un solo juez."""
+    """correctness según cada juez y según el panel, y % de acuerdo, por tipo. False si hay un solo juez."""
     config = read_config(run)
     judges = config.get('judges') or []
     if len(judges) < 2:
@@ -238,10 +294,10 @@ def plot_judges(run: Path, out: Path) -> bool:
                         color=TEXT)
     ax.set_yticks(range(len(types)), [LABELS[t] for t in types])
     ax.invert_yaxis()
-    ax.set(xlim=(0.5, 1.06), xlabel='corrección media (correct=1, partial=0,5)')
+    ax.set(xlim=(0.5, 1.06), xlabel='correctness (correct=1, partial=0,5)')
     ax.grid(axis='y', visible=False)
     ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.2), ncol=len(series))
-    ax.set_title(f"Corrección según cada juez (prueba, k={config['k']})")
+    ax.set_title(f"correctness según cada juez (prueba, k={config['k']})")
 
     agreement = [df.loc[df['tipo'] == t, 'judge_agreement'].mean() for t in types]
     ax2.barh(range(len(types)), agreement, color=[COLORS[t] for t in types], height=0.55)
@@ -265,7 +321,7 @@ def find_threshold_sweep(results: Path, system: str, dataset_sha: str) -> Path |
 
 
 def plot_threshold(run: Path, out: Path):
-    """Similitud del primer chunk (dominio contra fuera de dominio) y corrección por tipo según el umbral."""
+    """Similitud del primer chunk (dominio contra fuera de dominio) y correctness por tipo según el umbral."""
     config = read_config(run)
     scores = pd.read_csv(run / 'scores.csv')
     best = config['best_threshold']
@@ -295,10 +351,10 @@ def plot_threshold(run: Path, out: Path):
         overall = df.groupby('threshold')['score'].mean()
         ax2.plot(overall.index, overall.values, color=TEXT, linewidth=1.5, linestyle=(0, (1, 2)), label='todas')
         ax2.axvline(best, color=TEXT_2, linestyle=(0, (3, 3)), linewidth=1)
-        ax2.set(xlabel='umbral de relevancia (0 = sin umbral)', ylabel='corrección media',
+        ax2.set(xlabel='umbral de relevancia (0 = sin umbral)', ylabel='correctness media',
                 xticks=sorted(overall.index))
         ax2.legend(loc='upper center', bbox_to_anchor=(0.5, -0.17), ncol=2, columnspacing=1)
-        ax2.set_title(f"Corrección según el umbral (k={config['k']})")
+        ax2.set_title(f"correctness según el umbral (k={config['k']})")
     else:
         ax2.set_visible(False)
     fig.savefig(out / 'threshold.png')
@@ -313,7 +369,7 @@ def bootstrap_ci(d: np.ndarray, n: int = 5000, seed: int = 0) -> tuple[float, fl
 
 
 def plot_paired_difference(runs: list[Path], out: Path):
-    """Diferencia pareada de corrección (k grande − k chico) por tipo, con IC bootstrap al 95%."""
+    """Diferencia pareada de correctness (k grande − k chico) por tipo, con IC bootstrap al 95%."""
     (a_dir, b_dir), (ka, kb) = runs, [read_config(r)['k'] for r in runs]
     a, b = load_run(a_dir), load_run(b_dir)
     diff = (b['verdict'].map(SCORES) - a['verdict'].map(SCORES)).dropna()
@@ -332,7 +388,7 @@ def plot_paired_difference(runs: list[Path], out: Path):
     ax.invert_yaxis()
     ax.grid(axis='y', visible=False)
     ax.set_xlim(-0.09, 0.16)
-    ax.set_xlabel(f'corrección k={kb} − corrección k={ka} (misma pregunta)')
+    ax.set_xlabel(f'correctness k={kb} − correctness k={ka} (misma pregunta)')
     ax.set_title(f'k={kb} contra k={ka} en prueba: diferencia pareada e IC 95%')
     fig.savefig(out / 'paired_difference.png')
     plt.close(fig)
@@ -376,15 +432,21 @@ def main(argv=None):
         plot_recall_by_origin(runs, args.out)
         plot_paired_difference(runs, args.out)
         written += [args.out / 'recall_by_origin.png', args.out / 'paired_difference.png']
-        if plot_judges(runs[-1], args.out):
-            written.append(args.out / 'judges.png')
+    else:
+        logger.warning('no hay dos corridas de %s en prueba con k distintos para comparar', args.system)
+
+    latest = find_latest_run(results, args.system, sha)
+    if latest:
+        plot_results(latest, args.out)
+        written.append(args.out / 'results.png')
+    judged = runs[-1] if len(runs) == 2 else latest
+    if judged and plot_judges(judged, args.out):
+        written.append(args.out / 'judges.png')
 
     threshold_run = find_threshold_sweep(results, args.system, sha)
     if threshold_run:
         plot_threshold(threshold_run, args.out)
         written.append(args.out / 'threshold.png')
-    else:
-        logger.warning('no hay dos corridas de %s en prueba con k distintos para comparar', args.system)
 
     for path in written:
         logger.info('gráfico escrito en %s', path)

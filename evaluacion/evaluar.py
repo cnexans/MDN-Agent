@@ -11,7 +11,7 @@ evaluacion/resultados/. Con la API levantada (make api), desde la raíz:
 Por cada pregunta llama a POST /<vN>/predict con debug=true, igual que cualquier cliente: la versión responde
 con su propia configuración (k, umbral, modelos) y el estado de debug trae los chunks recuperados, las citas,
 los tokens de la generación y esa configuración. Un panel de LLM jueces compara la respuesta con la esperada
-(correct / partial / incorrect). Calcula la corrección (todas las preguntas), las métricas de recuperación
+(correct / partial / incorrect). Calcula la correctness (todas las preguntas), las métricas de recuperación
 (single_chunk y multi_chunk), la validez de las citas y, con --ragas, las métricas de RAGAS (ver
 evaluacion/ragas_metrics.py).
 
@@ -232,7 +232,7 @@ def sum_usage(usages) -> dict:
 
 
 def add_judge_columns(results: pd.DataFrame, specs: list[str]) -> pd.DataFrame:
-    """Una columna 'judge:<spec>' con el puntaje de cada juez (para resumir la corrección por juez)."""
+    """Una columna 'judge:<spec>' con el puntaje de cada juez (para resumir la correctness por juez)."""
     if 'verdicts' not in results or len(specs) < 2:
         return results
     for spec in specs:

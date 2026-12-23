@@ -15,7 +15,7 @@ Dos etapas:
 2. Respuesta: para cada umbral de --answer-thresholds genera la respuesta con los chunks que pasan el
    umbral y la juzga con el panel de jueces (igual que evaluar.py).
 
-El umbral elegido es el de mayor corrección media en la etapa 2; entre los que quedan a menos de
+El umbral elegido es el de mayor correctness media en la etapa 2; entre los que quedan a menos de
 --tolerance del mejor, se elige el más bajo (el que descarta menos contexto). Sin etapa 2, el que
 maximiza (rechazo correcto − rechazo erróneo).
 
@@ -150,7 +150,7 @@ def main(argv=None):
             ok = results[results['error'].isna()] if 'error' in results else results
             summaries.append(summarize(ok, ['tipo']).assign(threshold=t).set_index('threshold', append=True)
                              .reorder_levels(['threshold', 'tipo']))
-            logger.info('umbral %s: corrección %.3f', label(t), ok['verdict'].map(SCORES).mean())
+            logger.info('umbral %s: correctness %.3f', label(t), ok['verdict'].map(SCORES).mean())
 
     if answers:
         overall = pd.Series({t: r['verdict'].map(SCORES).mean() for t, r in answers.items()})
@@ -221,7 +221,7 @@ def render_report(config: dict, gating: pd.DataFrame, scores: pd.DataFrame, by_t
     if by_type is not None:
         parts += [
             '## Respuestas por umbral',
-            '### Corrección media (correct=1, partial=0.5)', markdown(by_type['correctness'].unstack('tipo')),
+            '### correctness (correct=1, partial=0.5)', markdown(by_type['correctness'].unstack('tipo')),
             '### % correctas', markdown(by_type['correct'].unstack('tipo')),
             '### Tokens por umbral', markdown(pd.DataFrame(config['tokens']['by_threshold']).T.rename_axis('umbral')),
         ]

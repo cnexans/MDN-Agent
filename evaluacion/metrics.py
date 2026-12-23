@@ -3,7 +3,7 @@ import math
 
 import pandas as pd
 
-# veredicto del juez -> puntaje de corrección
+# veredicto del juez -> puntaje de correctness
 SCORES = {'correct': 1.0, 'partial': 0.5, 'incorrect': 0.0}
 
 
@@ -66,7 +66,7 @@ def summarize(results: pd.DataFrame, by: list[str]) -> pd.DataFrame:
         by: columnas por las que agrupar, por ejemplo ['tipo'].
 
     Returns:
-        Por grupo: n, corrección media (correct=1, partial=0.5), % de cada veredicto, % de citas
+        Por grupo: n, correctness (correct=1, partial=0.5), % de cada veredicto, % de citas
         válidas y las métricas de recuperación medias (vacías si el grupo no tiene chunks esperados).
     """
     df = results.assign(

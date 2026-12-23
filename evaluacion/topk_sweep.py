@@ -13,7 +13,7 @@ Dos etapas:
    (igual que evaluar.py). Mide si más contexto mejora o empeora la respuesta (lost in the middle,
    distractores).
 
-El k óptimo es el que da la mayor corrección media en la etapa 2; entre los que quedan a menos de
+El k óptimo es el que da la mayor correctness media en la etapa 2; entre los que quedan a menos de
 --tolerance del mejor se elige el más chico (menos tokens y menos ruido). Sin etapa 2, se elige por
 recall a nivel chunk con la misma regla.
 
@@ -176,7 +176,7 @@ def main(argv=None):
             ok = results[results['error'].isna()] if 'error' in results else results
             answer_summaries.append(summarize(ok, ['tipo']).assign(k=k).set_index('k', append=True)
                                     .reorder_levels(['k', 'tipo']))
-            logger.info('k=%d: corrección %.3f (%d errores)', k, ok['verdict'].map(SCORES).mean(), len(results) - len(ok))
+            logger.info('k=%d: correctness %.3f (%d errores)', k, ok['verdict'].map(SCORES).mean(), len(results) - len(ok))
     answer_by_type = pd.concat(answer_summaries) if answer_summaries else None
 
     if answers:
@@ -258,7 +258,7 @@ def render_report(config: dict, retrieval: dict, answer_by_type: pd.DataFrame | 
     if answer_by_type is not None:
         parts += [
             '## Respuestas por k',
-            '### Corrección media (correct=1, partial=0.5)', markdown(pivot(answer_by_type, 'correctness', 'tipo')),
+            '### correctness (correct=1, partial=0.5)', markdown(pivot(answer_by_type, 'correctness', 'tipo')),
             '### % correctas', markdown(pivot(answer_by_type, 'correct', 'tipo')),
             '### % citas válidas', markdown(pivot(answer_by_type, 'valid_citations', 'tipo')),
             '### Tokens por k',
