@@ -1,0 +1,177 @@
+{
+  "date": "2026-12-22T20:29:16",
+  "version": "9dc2e498-dirty",
+  "system": "v1_naive_luna",
+  "embedding_model": "text-embedding-3-small",
+  "generation_model": "gpt-6-luna",
+  "generation_temperature": 0,
+  "chunker": "v0_headings",
+  "collection": "mdn_v0_headings_text-embedding-3-small",
+  "judges": [
+    "openai:gpt-6.1-terra",
+    "openai:gpt-6.1-sol"
+  ],
+  "dataset": "evaluacion/dataset.json",
+  "dataset_sha256": "58e81d7d87e228c166b3c4f6a13378193e5b4e12381ea4c72643476366843ff2",
+  "partition": "calibracion",
+  "questions": 156,
+  "k": 20,
+  "thresholds": [
+    0.0,
+    0.2,
+    0.25,
+    0.3,
+    0.325,
+    0.35,
+    0.375,
+    0.4,
+    0.425,
+    0.45,
+    0.5
+  ],
+  "answer_thresholds": [
+    0.0,
+    0.3,
+    0.35,
+    0.4,
+    0.45
+  ],
+  "tolerance": 0.01,
+  "criterion": "correctness",
+  "scores": {
+    "0": 0.824,
+    "0.3": 0.846,
+    "0.35": 0.827,
+    "0.4": 0.84,
+    "0.45": 0.753
+  },
+  "best_threshold": 0.3,
+  "tokens": {
+    "embeddings": 3800,
+    "by_threshold": {
+      "0": {
+        "generation": 1391492,
+        "judge": 168003
+      },
+      "0.3": {
+        "generation": 1059442,
+        "judge": 166642
+      },
+      "0.35": {
+        "generation": 935517,
+        "judge": 166279
+      },
+      "0.4": {
+        "generation": 766754,
+        "judge": 164292
+      },
+      "0.45": {
+        "generation": 552754,
+        "judge": 161719
+      }
+    }
+  },
+  "usage_by_threshold": {
+    "0": {
+      "generation": {
+        "input": 1361082,
+        "cached": 1137447,
+        "output": 30410,
+        "reasoning": 7669
+      },
+      "openai:gpt-6.1-terra": {
+        "input": 67599,
+        "cached": 0,
+        "output": 19807,
+        "reasoning": 12226
+      },
+      "openai:gpt-6.1-sol": {
+        "input": 67599,
+        "cached": 0,
+        "output": 12998,
+        "reasoning": 2997
+      }
+    },
+    "0.3": {
+      "generation": {
+        "input": 1029127,
+        "cached": 947173,
+        "output": 30315,
+        "reasoning": 7674
+      },
+      "openai:gpt-6.1-terra": {
+        "input": 67477,
+        "cached": 0,
+        "output": 18914,
+        "reasoning": 11365
+      },
+      "openai:gpt-6.1-sol": {
+        "input": 67477,
+        "cached": 0,
+        "output": 12774,
+        "reasoning": 2979
+      }
+    },
+    "0.35": {
+      "generation": {
+        "input": 905837,
+        "cached": 814360,
+        "output": 29680,
+        "reasoning": 7387
+      },
+      "openai:gpt-6.1-terra": {
+        "input": 67114,
+        "cached": 0,
+        "output": 19112,
+        "reasoning": 11701
+      },
+      "openai:gpt-6.1-sol": {
+        "input": 67114,
+        "cached": 0,
+        "output": 12939,
+        "reasoning": 3208
+      }
+    },
+    "0.4": {
+      "generation": {
+        "input": 736950,
+        "cached": 597741,
+        "output": 29804,
+        "reasoning": 8118
+      },
+      "openai:gpt-6.1-terra": {
+        "input": 66504,
+        "cached": 0,
+        "output": 18881,
+        "reasoning": 11590
+      },
+      "openai:gpt-6.1-sol": {
+        "input": 66504,
+        "cached": 0,
+        "output": 12403,
+        "reasoning": 2832
+      }
+    },
+    "0.45": {
+      "generation": {
+        "input": 523817,
+        "cached": 322265,
+        "output": 28937,
+        "reasoning": 8709
+      },
+      "openai:gpt-6.1-terra": {
+        "input": 64963,
+        "cached": 0,
+        "output": 19030,
+        "reasoning": 11625
+      },
+      "openai:gpt-6.1-sol": {
+        "input": 64963,
+        "cached": 0,
+        "output": 12763,
+        "reasoning": 3242
+      }
+    }
+  },
+  "duration_s": 402.9
+}

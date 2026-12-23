@@ -72,7 +72,7 @@ def test_openai_chat_retries_without_temperature_when_model_rejects_it():
         if 'temperature' in kwargs:
             raise BadRequestError("Unsupported value: 'temperature' does not support 0 with this model.",
                                   response=httpx.Response(400, request=httpx.Request('POST', 'http://x')), body=None)
-        return SimpleNamespace(usage=SimpleNamespace(total_tokens=7),
+        return SimpleNamespace(usage=SimpleNamespace(total_tokens=7, prompt_tokens=5, completion_tokens=2),
                                choices=[SimpleNamespace(message=SimpleNamespace(content='ok'))])
 
     chat = OpenAIChat('gpt-6-luna', api_key='test', temperature=0)
@@ -80,3 +80,4 @@ def test_openai_chat_retries_without_temperature_when_model_rejects_it():
     assert chat.complete('s', 'u') == 'ok' and chat.complete('s', 'u') == 'ok'
     assert ['temperature' in c for c in calls] == [True, False, False]     # después del rechazo ya no la manda
     assert chat.tokens_used == 14
+    assert chat.usage == {'input': 10, 'cached': 0, 'output': 4, 'reasoning': 0}

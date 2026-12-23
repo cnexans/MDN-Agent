@@ -1,6 +1,6 @@
 PYTHON ?= .venv/bin/python
 
-.PHONY: install test rag generate-eval eval sweep plots dev-ui corpus-ui eval-ui api start
+.PHONY: install test rag generate-eval eval sweep threshold-sweep plots dev-ui corpus-ui eval-ui api start
 
 install:            ## crea el entorno virtual e instala dependencias
 	test -d .venv || python3 -m venv .venv
@@ -43,11 +43,12 @@ rag:
 generate-eval:
 	$(PYTHON) -m evaluacion.generation.main $(ARGS)
 
-# Evaluación del RAG sobre evaluacion/dataset.json. Guarda cada corrida en evaluacion/resultados/<fecha>_<nombre>/.
+# Evaluación del RAG a través de la API (levantarla antes con make api o make start) sobre
+# evaluacion/dataset.json. Guarda cada corrida en evaluacion/resultados/<fecha>_<nombre>/.
 #
-#   make eval                                         # partición prueba, k=5
+#   make eval                                         # partición prueba, versión por defecto
+#   make eval ARGS="--system v0_naive"                # otra versión: POST /v0/predict
 #   make eval ARGS="--limit 20"                       # prueba rápida
-#   make eval ARGS="--partition todas --k 10 --name naive_k10"
 #   make eval ARGS="--judges openai:gpt-6.1-terra openai:gpt-6.1-sol bedrock:global.anthropic.claude-sonnet-4-6"   # panel de jueces
 #   make eval ARGS="--ragas openai:gpt-6.1-terra"     # suma las métricas de RAGAS
 #   make eval ARGS="--help"                           # todas las opciones
@@ -57,15 +58,24 @@ eval:
 # Barrido de top-k sobre la partición calibracion: recuperación para varios k (sin LLM) y respuestas
 # juzgadas para algunos; elige el k óptimo y escribe report.md en evaluacion/resultados/<fecha>_sweep_<sistema>/.
 #
-#   make sweep                                        # v0_naive, ks 1..30, respuestas con k 3 5 8 10 15 20 30
+#   make sweep                                        # versión por defecto, ks 1..30, respuestas con k 3 5 8 10 15 20 30
 #   make sweep ARGS="--answer-ks"                     # solo recuperación
 #   make sweep ARGS="--system v0_naive --ks 1 5 10 20 --answer-ks 5 10"
 sweep:
 	$(PYTHON) -m evaluacion.topk_sweep $(ARGS)
 
+# Barrido del umbral de relevancia (similitud mínima de un chunk para entrar al contexto) sobre calibracion;
+# escribe report.md en evaluacion/resultados/<fecha>_threshold_<sistema>/.
+#
+#   make threshold-sweep ARGS="--k 20 --workers 24"
+#   make threshold-sweep ARGS="--answer-thresholds"   # solo la etapa sin LLM
+threshold-sweep:
+	$(PYTHON) -m evaluacion.threshold_sweep $(ARGS)
+
 # Gráficos (PNG en evaluacion/figures/) a partir de los barridos y corridas ya guardados; no llama a modelos.
 #
-#   make plots                                        # v0_naive, resultados sobre el dataset actual
+#   make plots                                        # versión por defecto, resultados sobre el dataset actual
+#   make plots ARGS="--system v1_naive_luna --out evaluacion/figures/v1_naive_luna"
 #   make plots ARGS="--compare evaluacion/resultados/<k5> evaluacion/resultados/<k15>"
 plots:
 	$(PYTHON) -m evaluacion.plots $(ARGS)

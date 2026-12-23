@@ -1,6 +1,6 @@
 """Barrido del umbral de relevancia: elige la similitud mínima que tiene que tener un chunk para entrar al contexto.
 
-    python -m evaluacion.threshold_sweep                                  # versión por defecto, k=15, partición calibracion
+    python -m evaluacion.threshold_sweep                                  # versión por defecto, con su k, partición calibracion
     python -m evaluacion.threshold_sweep --answer-thresholds              # solo la etapa sin LLM
     python -m evaluacion.threshold_sweep --k 15 --judges openai:gpt-6.1-terra openai:gpt-6.1-sol
 
@@ -38,7 +38,8 @@ from backend.llm.chat import create_chat
 from backend.log import setup_logging
 from backend.rag.retrieval import filter_by_score
 from backend.rag.versions import DEFAULT_VERSION, VERSIONS
-from evaluacion.evaluar import DEFAULT_JUDGES, REPO_ROOT, add_judge_columns, evaluate_question, git_version
+from evaluacion.evaluar import (DEFAULT_JUDGES, REPO_ROOT, add_judge_columns, evaluate_question, git_version,
+                                usage_diff, usage_snapshot)
 from evaluacion.generation.files import write_jsonl
 from evaluacion.metrics import SCORES, summarize
 from evaluacion.topk_sweep import markdown
@@ -96,7 +97,7 @@ def parse_args(argv=None):
     p.add_argument('--system', choices=list(VERSIONS), default=DEFAULT_VERSION, help='versión del RAG')
     p.add_argument('--dataset', default='evaluacion/dataset.json')
     p.add_argument('--partition', choices=['prueba', 'calibracion', 'todas'], default='calibracion')
-    p.add_argument('--k', type=int, default=15, help='chunks recuperados antes de aplicar el umbral')
+    p.add_argument('--k', type=int, default=None, help='chunks recuperados antes de aplicar el umbral (por defecto, los de la versión)')
     p.add_argument('--thresholds', type=float, nargs='+', default=DEFAULT_THRESHOLDS, help='umbrales de la etapa 1')
     p.add_argument('--answer-thresholds', type=float, nargs='*', default=DEFAULT_ANSWER_THRESHOLDS,
                    help='umbrales para generar y juzgar respuestas (vacío: solo la etapa 1)')
@@ -121,29 +122,31 @@ def main(argv=None):
         questions = [q for q in questions if q['particion'] == args.partition]
     questions = questions[:args.limit]
     thresholds = sorted(set(args.thresholds) | set(args.answer_thresholds))
-    logger.info('%d preguntas (partición %s), k=%d, umbrales %s', len(questions), args.partition, args.k, thresholds)
-
-    rag = VERSIONS[args.system](args.k, args.chroma_dir, args.collection)
+    rag = VERSIONS[args.system](args.chroma_dir, args.collection, k=args.k, min_score=0)   # sin umbral: se aplica acá
+    logger.info('%d preguntas (partición %s), k=%d, umbrales %s', len(questions), args.partition, rag.k, thresholds)
     started = time.perf_counter()
-    retrieved = rag.retriever.retrieve_many([q['pregunta'] for q in questions], args.k)
+    retrieved = rag.retrieve_many([q['pregunta'] for q in questions])
     gating = gating_table(questions, retrieved, thresholds)
     scores = pd.DataFrame([{'id': q['id'], 'tipo': q['tipo'], 'categoria': q.get('categoria'),
                             'in_domain': bool(q.get('chunk_ids')), 'top1': chunks[0].score if chunks else None}
                            for q, chunks in zip(questions, retrieved)])
 
-    answers, summaries, tokens = {}, [], {}
+    answers, summaries, tokens, usage = {}, [], {}, {}
     if args.answer_thresholds:
         judges = [create_chat(spec, temperature=0) for spec in args.judges]
+        models = {'generation': rag.llm, **{j.spec: j for j in judges}}
         judge_tokens = lambda: sum(j.tokens_used for j in judges)
         for t in sorted(args.answer_thresholds):
             before = (rag.llm.tokens_used, judge_tokens())
+            usage_before = usage_snapshot(models)
             kept = [filter_by_score(chunks, t) for chunks in retrieved]
             with ThreadPoolExecutor(args.workers) as pool:
-                results = pd.DataFrame(list(pool.map(lambda qc: evaluate_question(qc[0], qc[1], rag, judges, args.k),
+                results = pd.DataFrame(list(pool.map(lambda qc: evaluate_question(qc[0], qc[1], rag, judges, rag.k),
                                                      zip(questions, kept))))
             results = add_judge_columns(results.drop(columns='contexts', errors='ignore'), args.judges)
             answers[t] = results
             tokens[label(t)] = {'generation': rag.llm.tokens_used - before[0], 'judge': judge_tokens() - before[1]}
+            usage[label(t)] = usage_diff(usage_snapshot(models), usage_before)
             ok = results[results['error'].isna()] if 'error' in results else results
             summaries.append(summarize(ok, ['tipo']).assign(threshold=t).set_index('threshold', append=True)
                              .reorder_levels(['threshold', 'tipo']))
@@ -170,7 +173,7 @@ def main(argv=None):
         'dataset_sha256': hashlib.sha256(dataset_bytes).hexdigest(),
         'partition': args.partition,
         'questions': len(questions),
-        'k': args.k,
+        'k': rag.k,
         'thresholds': thresholds,
         'answer_thresholds': sorted(args.answer_thresholds),
         'tolerance': args.tolerance,
@@ -178,6 +181,7 @@ def main(argv=None):
         'scores': {label(t): round(float(v), 3) for t, v in overall.items()},
         'best_threshold': best,
         'tokens': {'embeddings': system['tokens']['embeddings'], 'by_threshold': tokens},
+        'usage_by_threshold': usage,
         'duration_s': round(duration, 1),
     }
     (run_dir / 'config.json').write_text(json.dumps(config, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')

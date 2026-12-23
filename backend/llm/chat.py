@@ -23,10 +23,25 @@ class ChatModel(ABC):
         name: nombre del modelo.
         spec: 'proveedor:modelo' si se creó con create_chat.
         tokens_used: tokens (entrada + salida) consumidos según la API, acumulados entre llamadas.
+        usage: el mismo consumo desglosado según la API: input (incluye cached), cached (entrada leída de
+            caché), output (incluye reasoning) y reasoning (tokens de razonamiento, que se cobran como salida).
     """
     name: str
     spec: str = ''
     tokens_used: int = 0
+    _thread: threading.local | None = None
+
+    @property
+    def last_usage(self) -> dict:
+        """Consumo desglosado (como usage) de la última llamada hecha desde este hilo. La API atiende cada
+        consulta en un hilo, así que sirve para informar los tokens de una consulta aunque haya otras en curso."""
+        return dict(getattr(self._thread, 'usage', {}))
+
+    def _set_last_usage(self, usage: dict):
+        """Guarda el consumo de la llamada que se acaba de hacer, para last_usage."""
+        if self._thread is None:
+            self._thread = threading.local()
+        self._thread.usage = usage
 
     @abstractmethod
     def generate(self, system: str, user: str, schema: type[T]) -> T:
@@ -72,6 +87,7 @@ class OpenAIChat(ChatModel):
         self.temperature = temperature
         self._client = None
         self._lock = threading.Lock()  # tokens_used se suma desde varios hilos en la evaluación
+        self.usage = {'input': 0, 'cached': 0, 'output': 0, 'reasoning': 0}
         self._no_temperature = False
 
     @property
@@ -122,8 +138,16 @@ class OpenAIChat(ChatModel):
 
     def _count(self, resp):
         """Suma los tokens de una respuesta de la API a tokens_used."""
+        u = resp.usage
+        cached = getattr(getattr(u, 'prompt_tokens_details', None), 'cached_tokens', None) or 0
+        reasoning = getattr(getattr(u, 'completion_tokens_details', None), 'reasoning_tokens', None) or 0
+        call = {'input': getattr(u, 'prompt_tokens', 0) or 0, 'cached': cached,
+                'output': getattr(u, 'completion_tokens', 0) or 0, 'reasoning': reasoning}
         with self._lock:
-            self.tokens_used += resp.usage.total_tokens
+            self.tokens_used += u.total_tokens
+            for key, n in call.items():
+                self.usage[key] += n
+        self._set_last_usage(call)
 
 
 class BedrockChat(ChatModel):
@@ -163,6 +187,8 @@ class BedrockChat(ChatModel):
             inferenceConfig={'temperature': self.temperature, 'maxTokens': self.max_tokens}, **extra)
         with self._lock:
             self.tokens_used += resp['usage']['totalTokens']
+        self._set_last_usage({'input': resp['usage'].get('inputTokens', 0), 'cached': 0,
+                              'output': resp['usage'].get('outputTokens', 0), 'reasoning': 0})
         return resp
 
     def generate(self, system: str, user: str, schema: type[T]) -> T:

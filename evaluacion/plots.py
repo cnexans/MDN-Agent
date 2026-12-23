@@ -67,7 +67,7 @@ def judges_of(config: dict) -> tuple:
 
 def find_sweeps(results: Path, system: str, dataset_sha: str) -> list[Path]:
     """Barridos del sistema sobre el dataset dado, con el panel de jueces del más reciente."""
-    sweeps = sorted(d for d in results.iterdir() if (d / 'report.md').exists()
+    sweeps = sorted(d for d in results.iterdir() if (d / 'retrieval.csv').exists()          # barridos de top-k
                     and read_config(d).get('system') == system and read_config(d).get('dataset_sha256') == dataset_sha)
     if not sweeps:
         return []
@@ -161,7 +161,7 @@ def plot_correctness(answers: pd.DataFrame, tokens: pd.Series, best_k, partition
     ax.plot(overall.index, overall.values, color=TEXT, linewidth=1.5, linestyle=(0, (1, 2)), label='todas')
     mark_best_k(ax, best_k)
     ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.16), ncol=4, columnspacing=1.2)
-    ax.set(xlabel='k', ylabel='corrección media (correct=1, partial=0,5)', ylim=(0.7, 1.01),
+    ax.set(xlabel='k', ylabel='corrección media (correct=1, partial=0,5)', ylim=(min(0.7, means.min() - 0.03), 1.01),
            xticks=sorted(answers['k'].unique()))
     ax.set_title(f'Corrección según k (partición {partition})')
 
@@ -280,7 +280,7 @@ def plot_threshold(run: Path, out: Path):
     ax.annotate(f'umbral elegido = {best:g}', (best, 0.97), xycoords=('data', 'axes fraction'), xytext=(4, 0),
                 textcoords='offset points', color=TEXT_2, fontsize=9, va='top')
     ax.set(xlabel='similitud coseno del primer chunk recuperado', ylabel='preguntas')
-    ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.17), ncol=2)
+    ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.17), ncol=1)
     ax.set_title(f"Similitud del primer chunk ({config['partition']})")
 
     answers = []
@@ -297,7 +297,7 @@ def plot_threshold(run: Path, out: Path):
         ax2.axvline(best, color=TEXT_2, linestyle=(0, (3, 3)), linewidth=1)
         ax2.set(xlabel='umbral de relevancia (0 = sin umbral)', ylabel='corrección media',
                 xticks=sorted(overall.index))
-        ax2.legend(loc='upper center', bbox_to_anchor=(0.5, -0.17), ncol=4, columnspacing=1)
+        ax2.legend(loc='upper center', bbox_to_anchor=(0.5, -0.17), ncol=2, columnspacing=1)
         ax2.set_title(f"Corrección según el umbral (k={config['k']})")
     else:
         ax2.set_visible(False)

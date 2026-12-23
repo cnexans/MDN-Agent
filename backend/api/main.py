@@ -12,7 +12,6 @@ Variables de entorno:
     API_KEYS        claves de las aplicaciones cliente, "clave1:cliente1,clave2:cliente2"
     OPENAI_API_KEY  para embeddings y generación
     CHROMA_DIR      carpeta de Chroma (por defecto data/chroma)
-    TOP_K           chunks en el contexto (por defecto 5)
     RAG_VERSION     versión que atienden las rutas de la raíz (por defecto la de DEFAULT_VERSION)
 """
 import logging
@@ -77,8 +76,9 @@ def parse_api_keys(value: str) -> dict[str, str]:
 
 
 def default_factories() -> dict[str, Callable]:
-    """Una función por versión que la arma con TOP_K y CHROMA_DIR (se leen al arrancar la app)."""
-    return {name: (lambda build=build: build(int(os.environ.get('TOP_K', 5)), os.environ.get('CHROMA_DIR', 'data/chroma')))
+    """Una función por versión que la arma con su propia configuración (la misma que usa la evaluación) y
+    CHROMA_DIR (se lee al arrancar la app)."""
+    return {name: (lambda build=build: build(os.environ.get('CHROMA_DIR', 'data/chroma')))
             for name, build in VERSIONS.items()}
 
 
@@ -130,19 +130,21 @@ def create_app(rag_factories: dict[str, Callable] | None = None, default_version
                     version, client, body.user, len(history), [c.chunk_id for c in answer.chunks], latency_ms)
 
         state = None
-        if body.debug:   # sin el system prompt ni credenciales
+        if body.debug:   # sin el system prompt ni credenciales; evaluar.py lee de acá todo lo que necesita
             state = {
                 'route': 'rag',
                 'version': version,
+                'config': {key: value for key, value in rag.describe().items() if key != 'tokens'},
                 'messages': [*history, {'role': 'user', 'content': body.prompt},
                              {'role': 'assistant', 'content': answer.text}],
                 'retrieved_docs': [
                     {'n': i, 'chunk_id': c.chunk_id, 'title': c.title, 'heading': c.heading,
-                     'score': round(c.score, 4), 'url': c.url}
+                     'score': round(c.score, 4), 'url': c.url, 'slug': c.slug, 'text': c.text}
                     for i, c in enumerate(answer.chunks, start=1)
                 ],
                 'citations': answer.citations,
                 'valid_citations': answer.valid_citations,
+                'usage': answer.usage,
                 'latency_ms': latency_ms,
             }
         return PredictResponse(response=answer.text, trace_id=trace_id, state=state)

@@ -8,6 +8,7 @@ from backend.rag.retrieval import Chunk
 
 class FakeRetriever:
     collection_name = 'fake'
+    model = type('FakeEmbeddings', (), {'name': 'fake-embeddings', 'tokens_used': 0})()
 
     def retrieve(self, query, k=None):
         return [Chunk('guide/closures#001', 'Closures capture variables.', 0.9, title='Closures', heading='Scope',

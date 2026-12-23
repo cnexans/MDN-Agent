@@ -38,7 +38,8 @@ from dotenv import load_dotenv
 
 from backend.llm.chat import create_chat
 from backend.log import setup_logging
-from evaluacion.evaluar import DEFAULT_JUDGES, REPO_ROOT, VARIANTS, add_judge_columns, evaluate_question, git_version
+from evaluacion.evaluar import (DEFAULT_JUDGES, REPO_ROOT, VARIANTS, add_judge_columns, evaluate_question, git_version,
+                                usage_diff, usage_snapshot)
 from evaluacion.generation.files import write_jsonl
 from evaluacion.metrics import RETRIEVAL_COLUMNS, SCORES, document_metrics, retrieval_metrics, summarize
 from backend.rag.versions import DEFAULT_VERSION, VERSIONS
@@ -145,9 +146,9 @@ def main(argv=None):
     logger.info('%d preguntas (partición %s), ks %s, respuestas con ks %s', len(questions), args.partition,
                 ks, args.answer_ks)
 
-    rag = VERSIONS[args.system](max(ks), args.chroma_dir, args.collection)
+    rag = VERSIONS[args.system](args.chroma_dir, args.collection, k=max(ks))   # el resto, como la versión
     started = time.perf_counter()
-    retrieved = rag.retriever.retrieve_many([q['pregunta'] for q in questions], max(ks))
+    retrieved = rag.retrieve_many([q['pregunta'] for q in questions])
     rows = retrieval_rows(questions, retrieved, ks)
     retrieval = {
         'by_type': retrieval_summary(rows, ['tipo']),
@@ -157,18 +158,21 @@ def main(argv=None):
     }
     logger.info('recuperación medida (%.1f s)', time.perf_counter() - started)
 
-    answers, answer_summaries, tokens = {}, [], {}
+    answers, answer_summaries, tokens, usage = {}, [], {}, {}
     if args.answer_ks:
         judges = [create_chat(spec, temperature=0) for spec in args.judges]
+        models = {'generation': rag.llm, **{j.spec: j for j in judges}}
         judge_tokens = lambda: sum(j.tokens_used for j in judges)
         for k in sorted(args.answer_ks):
             before = (rag.llm.tokens_used, judge_tokens())
+            usage_before = usage_snapshot(models)
             with ThreadPoolExecutor(args.workers) as pool:
                 results = pd.DataFrame(list(pool.map(lambda qc: evaluate_question(qc[0], qc[1][:k], rag, judges, k),
                                                      zip(questions, retrieved))))
             results = add_judge_columns(results.drop(columns='contexts', errors='ignore'), args.judges)
             answers[k] = results
             tokens[k] = {'generation': rag.llm.tokens_used - before[0], 'judge': judge_tokens() - before[1]}
+            usage[k] = usage_diff(usage_snapshot(models), usage_before)
             ok = results[results['error'].isna()] if 'error' in results else results
             answer_summaries.append(summarize(ok, ['tipo']).assign(k=k).set_index('k', append=True)
                                     .reorder_levels(['k', 'tipo']))
@@ -195,6 +199,7 @@ def main(argv=None):
         'generation_temperature': system['generation_temperature'],
         'chunker': system.get('chunker'),
         'collection': system['collection'],
+        'min_score': system.get('min_score'),
         'judges': args.judges if answers else None,
         'dataset': args.dataset,
         'dataset_sha256': hashlib.sha256(dataset_bytes).hexdigest(),
@@ -207,6 +212,7 @@ def main(argv=None):
         'scores': {int(k): round(float(v), 3) for k, v in overall.items()},
         'best_k': best_k,
         'tokens': {'embeddings': system['tokens']['embeddings'], 'by_k': tokens},
+        'usage_by_k': usage,
         'duration_s': round(duration, 1),
     }
     (run_dir / 'config.json').write_text(json.dumps(config, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')

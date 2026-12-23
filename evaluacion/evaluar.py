@@ -1,43 +1,49 @@
-"""Evalúa el RAG sobre evaluacion/dataset.json y guarda la corrida en evaluacion/resultados/. Desde la raíz:
+"""Evalúa una versión del RAG a través de la API sobre evaluacion/dataset.json y guarda la corrida en
+evaluacion/resultados/. Con la API levantada (make api), desde la raíz:
 
-    python -m evaluacion.evaluar                        # partición prueba, v0_naive, k=5
-    python -m evaluacion.evaluar --partition todas --k 10
+    python -m evaluacion.evaluar                        # partición prueba, versión por defecto
+    python -m evaluacion.evaluar --system v0_naive      # otra versión: POST /v0/predict
     python -m evaluacion.evaluar --limit 20             # prueba rápida con 20 preguntas
-    python -m evaluacion.evaluar --system v0_naive      # versión a evaluar (ver backend/rag/versions.py)
+    python -m evaluacion.evaluar --api-url http://otro-host:8000
     python -m evaluacion.evaluar --judges openai:gpt-6.1-terra openai:gpt-6.1-sol bedrock:global.anthropic.claude-sonnet-4-6
     python -m evaluacion.evaluar --ragas openai:gpt-6.1-terra # suma las métricas de RAGAS
-    python -m evaluacion.evaluar --k 15 --min-score 0.4 # umbral de relevancia (ver threshold_sweep.py)
 
-Por cada pregunta: recupera los top-k chunks, genera la respuesta y un panel de LLM jueces la compara
-con la respuesta esperada (correct / partial / incorrect). Calcula la corrección (todas las preguntas),
-las métricas de recuperación (single_chunk y multi_chunk), la validez de las citas y, con --ragas, las
-métricas de RAGAS (ver evaluacion/ragas_metrics.py).
+Por cada pregunta llama a POST /<vN>/predict con debug=true, igual que cualquier cliente: la versión responde
+con su propia configuración (k, umbral, modelos) y el estado de debug trae los chunks recuperados, las citas,
+los tokens de la generación y esa configuración. Un panel de LLM jueces compara la respuesta con la esperada
+(correct / partial / incorrect). Calcula la corrección (todas las preguntas), las métricas de recuperación
+(single_chunk y multi_chunk), la validez de las citas y, con --ragas, las métricas de RAGAS (ver
+evaluacion/ragas_metrics.py).
+
+La API key sale de EVAL_API_KEY (o, si no está, FRONTEND_API_KEY) en .env; tiene que estar en API_KEYS.
+Los barridos (topk_sweep.py, threshold_sweep.py) no pasan por la API: arman la versión en el proceso para
+variar k y umbral, y reusan el puntaje de acá (evaluate_question).
 
 Los modelos se dan como "proveedor:modelo" (ver create_chat en backend/llm/chat.py). Con varios
 jueces, el veredicto de la pregunta es la mediana de sus puntajes (correct=1, partial=0,5,
 incorrect=0), redondeada hacia abajo si hay empate: dos jueces que no coinciden dan el más severo.
 
-Por ahora llama al módulo RAG directamente; cuando exista el grafo, evaluar.py tiene que ir contra la API.
 """
 import argparse
 import hashlib
 import json
 import logging
+import os
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Literal
 
+import httpx
 import pandas as pd
 from dotenv import load_dotenv
 from pydantic import BaseModel
 
 from backend.llm.chat import ChatModel, create_chat
 from backend.log import setup_logging
-from backend.rag.retrieval import filter_by_score
-from backend.rag.versions import DEFAULT_VERSION, VERSIONS
+from backend.rag.versions import DEFAULT_VERSION, VERSIONS, prefix
 from evaluacion.generation.files import write_jsonl
 from evaluacion.metrics import SCORES, document_metrics, retrieval_metrics, summarize
 
@@ -103,18 +109,62 @@ def aggregate(verdicts: list[str]) -> str:
     return next(v for v, s in SCORES.items() if s == median)
 
 
-def evaluate_question(q: dict, chunks, rag, judges: list[ChatModel], k: int) -> dict:
-    """Responde y evalúa una pregunta del dataset.
+def usage_snapshot(models: dict) -> dict:
+    """Copia del consumo desglosado (input, cached, output, reasoning) de cada modelo, por nombre."""
+    return {name: dict(getattr(m, 'usage', {}) or {}) for name, m in models.items()}
+
+
+def usage_diff(after: dict, before: dict) -> dict:
+    """Consumo entre dos usage_snapshot: lo que gastó cada modelo en ese tramo."""
+    return {name: {key: n - before.get(name, {}).get(key, 0) for key, n in usage.items()}
+            for name, usage in after.items()}
+
+
+def prediction_from_answer(answer) -> dict:
+    """Una respuesta del RAG (backend/rag) con la misma forma que predict_via_api."""
+    return {
+        'answer': answer.text, 'citations': answer.citations, 'valid_citations': answer.valid_citations,
+        'chunks': [{'chunk_id': c.chunk_id, 'score': c.score, 'slug': c.slug, 'text': c.text} for c in answer.chunks],
+        'usage': getattr(answer, 'usage', {}),
+    }
+
+
+def predict_via_api(client: httpx.Client, route: str, question: str) -> dict:
+    """Pregunta a la API como cualquier cliente, con debug=true para recibir los chunks y la configuración.
+
+    Args:
+        client: cliente HTTP con la API key.
+        route: prefijo de la versión, por ejemplo '/v1'.
+        question: la pregunta.
+
+    Returns:
+        answer, citations, valid_citations, chunks (chunk_id, score, slug, text), usage, trace_id, latency_ms
+        y config (la configuración de la versión que respondió, sin tokens).
+    """
+    r = client.post(f'{route}/predict', json={'user': 'evaluacion', 'prompt': question, 'debug': True})
+    r.raise_for_status()
+    body = r.json()
+    state = body['state']
+    return {
+        'answer': body['response'], 'trace_id': body['trace_id'],
+        'citations': state['citations'], 'valid_citations': state['valid_citations'],
+        'chunks': [{key: d.get(key) for key in ('chunk_id', 'score', 'slug', 'text')} for d in state['retrieved_docs']],
+        'usage': state.get('usage') or {}, 'latency_ms': state.get('latency_ms'), 'config': state['config'],
+    }
+
+
+def score_question(q: dict, predict: Callable[[dict], dict], judges: list[ChatModel], k: int | None = None) -> dict:
+    """Obtiene la respuesta a una pregunta del dataset y la evalúa.
 
     Args:
         q: pregunta del dataset (sus campos son los del TP: 'pregunta', 'tipo', 'particion'...).
-        chunks: chunks ya recuperados para la pregunta.
-        rag: sistema que genera la respuesta (ver backend/rag/versions.py).
+        predict: devuelve la respuesta a la pregunta con la forma de predict_via_api.
         judges: panel de modelos jueces (uno o más).
-        k: corte para las métricas de recuperación.
+        k: corte para las métricas de recuperación. Si es None, el k de la versión que respondió.
 
     Returns:
-        Una fila de resultados: los campos del dataset más los de la evaluación.
+        Una fila de resultados: los campos del dataset más los de la evaluación. 'config' (de la API) y
+        'contexts' (textos de los chunks, para RAGAS) los saca quien la guarda.
     """
     row = {
         'id': q['id'], 'tipo': q['tipo'], 'idioma': q.get('idioma', ''), 'grupo': q.get('grupo', q['id']),
@@ -122,16 +172,23 @@ def evaluate_question(q: dict, chunks, rag, judges: list[ChatModel], k: int) -> 
         'chunk_ids': q.get('chunk_ids', []),
         'origen': q.get('origen', 'chunk'),
         'variant': VARIANTS.get(q.get('variacion'), q.get('variacion') or 'original'),
-        'retrieved': [{'chunk_id': c.chunk_id, 'score': round(c.score, 4)} for c in chunks],
     }
     try:
-        answer = rag.answer(q['pregunta'], chunks)
-        row.update(answer=answer.text, citations=answer.citations, valid_citations=answer.valid_citations,
-                   contexts=[c.text for c in chunks])
+        p = predict(q)
+        chunks = p['chunks']
+        k = k or (p.get('config') or {}).get('k') or len(chunks)
+        row.update(retrieved=[{'chunk_id': c['chunk_id'], 'score': round(c['score'], 4)} for c in chunks],
+                   answer=p['answer'], citations=p['citations'], valid_citations=p['valid_citations'],
+                   contexts=[c['text'] for c in chunks], generation_usage=p.get('usage') or {},
+                   **{key: p[key] for key in ('trace_id', 'latency_ms', 'config') if key in p})
+        if q.get('chunk_ids'):
+            row.update(retrieval_metrics([c['chunk_id'] for c in chunks], q['chunk_ids'], k))
+        if q.get('slugs'):
+            row.update(document_metrics([c['slug'] for c in chunks], q['slugs'], k))
         verdicts, reasons = {}, {}
         for llm in judges:
             try:
-                v = judge(llm, q['pregunta'], q['respuesta_esperada'], answer.text)
+                v = judge(llm, q['pregunta'], q['respuesta_esperada'], p['answer'])
                 verdicts[llm.spec], reasons[llm.spec] = v.verdict, v.reason
             except Exception as e:  # un juez que falla no anula a los demás
                 logger.warning('%s juez %s: %s', q['id'], llm.spec, e)
@@ -144,11 +201,34 @@ def evaluate_question(q: dict, chunks, rag, judges: list[ChatModel], k: int) -> 
     except Exception as e:  # una falla de la API no corta la corrida: queda registrada
         logger.warning('%s: %s', q['id'], e)
         row.update(error=f'{type(e).__name__}: {e}')
-    if q.get('chunk_ids'):
-        row.update(retrieval_metrics([c.chunk_id for c in chunks], q['chunk_ids'], k))
-    if q.get('slugs'):
-        row.update(document_metrics([c.slug for c in chunks], q['slugs'], k))
     return row
+
+
+def evaluate_question(q: dict, chunks, rag, judges: list[ChatModel], k: int) -> dict:
+    """Para los barridos, que arman la versión en el proceso: responde con chunks ya recuperados y evalúa.
+
+    Args:
+        q: pregunta del dataset.
+        chunks: chunks ya recuperados para la pregunta.
+        rag: versión del RAG (ver backend/rag/versions.py).
+        judges: panel de modelos jueces.
+        k: corte para las métricas de recuperación.
+    """
+    return score_question(q, lambda q: prediction_from_answer(rag.answer(q['pregunta'], chunks)), judges, k)
+
+
+def api_client(url: str, api_key: str) -> httpx.Client:
+    """Cliente HTTP de la API con la API key (los tests lo reemplazan por un TestClient)."""
+    return httpx.Client(base_url=url, headers={'X-API-Key': api_key}, timeout=180)
+
+
+def sum_usage(usages) -> dict:
+    """Suma consumos desglosados (input, cached, output, reasoning)."""
+    total = {}
+    for usage in usages:
+        for key, n in (usage or {}).items():
+            total[key] = total.get(key, 0) + (n or 0)
+    return total
 
 
 def add_judge_columns(results: pd.DataFrame, specs: list[str]) -> pd.DataFrame:
@@ -173,21 +253,18 @@ def git_version() -> str:
 def parse_args(argv=None):
     """Lee las opciones de la línea de comandos."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--system', choices=list(VERSIONS), default=DEFAULT_VERSION, help='versión del RAG a evaluar')
+    p.add_argument('--system', choices=list(VERSIONS), default=DEFAULT_VERSION,
+                   help='versión del RAG a evaluar: se llama a su ruta /<vN>/predict')
+    p.add_argument('--api-url', default='http://localhost:8000', help='URL de la API')
     p.add_argument('--dataset', default='evaluacion/dataset.json')
     p.add_argument('--partition', choices=['prueba', 'calibracion', 'todas'], default='prueba',
                    help="valores de 'particion' del dataset, o todas")
-    p.add_argument('--k', type=int, default=5, help='chunks recuperados (top-k)')
-    p.add_argument('--min-score', type=float, default=None,
-                   help='umbral de relevancia: descarta los chunks con similitud menor (por defecto, ninguno)')
     p.add_argument('--judges', nargs='+', default=DEFAULT_JUDGES, metavar='PROVEEDOR:MODELO',
                    help='panel de jueces, por ejemplo openai:gpt-6.1-terra bedrock:global.anthropic.claude-sonnet-4-6')
     p.add_argument('--ragas', default=None, metavar='PROVEEDOR:MODELO',
                    help='calcula las métricas de RAGAS con este juez (por ahora, solo openai)')
     p.add_argument('--limit', type=int, default=None, help='evaluar solo las primeras N preguntas')
     p.add_argument('--workers', type=int, default=8, help='preguntas en paralelo')
-    p.add_argument('--chroma-dir', default='data/chroma')
-    p.add_argument('--collection', default=None)
     p.add_argument('--name', default=None, help='nombre de la corrida (por defecto, el del sistema)')
     p.add_argument('--results', default='evaluacion/resultados')
     return p.parse_args(argv)
@@ -204,17 +281,26 @@ def main(argv=None):
     questions = questions[:args.limit]
     logger.info('%d preguntas (partición %s)', len(questions), args.partition)
 
-    rag = VERSIONS[args.system](args.k, args.chroma_dir, args.collection)
+    api_key = os.environ.get('EVAL_API_KEY') or os.environ.get('FRONTEND_API_KEY')
+    if not api_key:
+        raise SystemExit('Falta EVAL_API_KEY (o FRONTEND_API_KEY) en .env: la API key con la que evaluar.py llama a la API')
+    route = f'/{prefix(args.system)}'
     judges = [create_chat(spec, temperature=0) for spec in args.judges]
 
     started = time.perf_counter()
-    rag.min_score = args.min_score
-    retrieved = [filter_by_score(chunks, args.min_score)
-                 for chunks in rag.retriever.retrieve_many([q['pregunta'] for q in questions], args.k)]
-    logger.info('recuperación lista (%.1f s); generando y juzgando respuestas', time.perf_counter() - started)
-
-    with ThreadPoolExecutor(args.workers) as pool:
-        rows = list(pool.map(lambda qc: evaluate_question(*qc, rag, judges, args.k), zip(questions, retrieved)))
+    with api_client(args.api_url, api_key) as client:
+        try:
+            client.get(f'{route}/health').raise_for_status()
+        except httpx.HTTPError as e:
+            raise SystemExit(f'La API no responde en {args.api_url}{route}/health ({e}). Levantala con make api.')
+        logger.info('evaluando %s a través de %s%s/predict', args.system, args.api_url, route)
+        with ThreadPoolExecutor(args.workers) as pool:
+            rows = list(pool.map(lambda q: score_question(q, lambda q: predict_via_api(client, route, q['pregunta']),
+                                                         judges), questions))
+    configs = [row.pop('config') for row in rows if 'config' in row]
+    if not configs:
+        raise SystemExit('Ninguna pregunta tuvo respuesta de la API: ver los errores en el log')
+    system = configs[0]
 
     ragas = None
     if args.ragas:
@@ -238,10 +324,12 @@ def main(argv=None):
     }
 
     run_dir = Path(args.results) / f'{datetime.now():%Y%m%d-%H%M%S}_{args.name or args.system}'
-    system = rag.describe()
+    generation = sum_usage(row.get('generation_usage') for row in rows)
     config = {
         'date': datetime.now().isoformat(timespec='seconds'),
         'version': git_version(),
+        'api_url': args.api_url,
+        'route': f'{route}/predict',
         **system,
         'dataset': args.dataset,
         'dataset_sha256': hashlib.sha256(dataset_bytes).hexdigest(),
@@ -250,7 +338,9 @@ def main(argv=None):
         'errors': errors,
         'judges': args.judges,
         'ragas': ragas.describe() if ragas else None,
-        'tokens': {**system['tokens'], 'judges': {j.spec: j.tokens_used for j in judges},
+        'usage': {'generation': generation, **usage_snapshot({j.spec: j for j in judges})},
+        'tokens': {'generation': generation.get('input', 0) + generation.get('output', 0),
+                   'judges': {j.spec: j.tokens_used for j in judges},
                    **({'ragas': ragas.tokens_used} if ragas else {})},
         'duration_s': round(duration, 1),
     }

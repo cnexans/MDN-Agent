@@ -122,6 +122,59 @@ def test_summarize_by_type():
 
 # --- evaluar.py ------------------------------------------------------------
 
+def fake_version(chroma_dir='data/chroma', collection=None, k=None, min_score=None):
+    """Versión falsa con la misma firma que las de backend/rag/versions.py: k=2 y sin umbral por defecto."""
+    k = k or 2
+    return NaiveRAG(DenseRetriever(AxisEmbeddings(), chroma_dir, collection, k), EchoLLM(), k, min_score)
+
+
+def serve(monkeypatch, rag_factory):
+    """Levanta la API con una versión falsa (v0_naive) y hace que evaluar.py la llame a través de un TestClient."""
+    from fastapi.testclient import TestClient
+    from backend.api.main import create_app
+    app = create_app(rag_factories={'v0_naive': rag_factory}, default_version='v0_naive', api_keys={'clave': 'evaluacion'})
+    monkeypatch.setattr(evaluar, 'load_dotenv', lambda *a, **kw: None)
+    monkeypatch.setenv('EVAL_API_KEY', 'clave')
+    monkeypatch.setattr(evaluar, 'api_client', lambda url, key: TestClient(app, headers={'X-API-Key': key}))
+    monkeypatch.setattr(evaluar, 'create_chat', lambda spec, **kw: EchoLLM(spec))
+
+
+def test_evaluar_goes_through_the_api_with_the_version_config(chroma, tmp_path, monkeypatch):
+    dataset = [{'id': 'c-1', 'tipo': 'single_chunk', 'particion': 'prueba', 'pregunta': 'closure?',
+                'respuesta_esperada': 'r', 'chunk_ids': ['guide/closures#001']}]
+    (tmp_path / 'dataset.json').write_text(json.dumps(dataset))
+    serve(monkeypatch, lambda: fake_version(str(chroma), 'mdn_v0_headings_axis-model', k=3, min_score=0.9))
+    evaluar.main(['--system', 'v0_naive', '--dataset', str(tmp_path / 'dataset.json'), '--results', str(tmp_path / 'r')])
+    (run,) = (tmp_path / 'r').iterdir()
+    config = json.loads((run / 'config.json').read_text())
+    assert (config['k'], config['min_score'], config['route']) == (3, 0.9, '/v0/predict')   # los de la versión
+    row = json.loads((run / 'answers.jsonl').read_text().splitlines()[0])
+    assert [c['chunk_id'] for c in row['retrieved']] == ['guide/closures#001']   # la API aplicó el umbral 0.9
+    assert row['trace_id'] and 'config' not in row and 'contexts' not in row
+
+
+def test_evaluar_fails_fast_when_the_api_is_down(tmp_path, monkeypatch):
+    import httpx
+    (tmp_path / 'dataset.json').write_text(json.dumps([]))
+    monkeypatch.setattr(evaluar, 'load_dotenv', lambda *a, **kw: None)
+    monkeypatch.setenv('EVAL_API_KEY', 'clave')
+    monkeypatch.setattr(evaluar, 'api_client', lambda url, key: httpx.Client(base_url='http://127.0.0.1:9'))
+    with pytest.raises(SystemExit, match='make api'):
+        evaluar.main(['--dataset', str(tmp_path / 'dataset.json'), '--results', str(tmp_path / 'r')])
+
+
+def test_versions_share_one_signature_and_api_uses_version_config(monkeypatch):
+    import inspect
+    from backend.api import main as api
+    for build in versions.VERSIONS.values():
+        assert list(inspect.signature(build).parameters) == ['chroma_dir', 'collection', 'k', 'min_score']
+    built = []
+    monkeypatch.setitem(versions.VERSIONS, 'v0_naive', lambda *a, **kw: built.append((a, kw)))
+    monkeypatch.setattr(api, 'VERSIONS', versions.VERSIONS)
+    api.default_factories()['v0_naive']()
+    assert built == [(('data/chroma',), {})]                         # sin k ni umbral: los de la versión
+
+
 def test_evaluar_end_to_end(chroma, tmp_path, monkeypatch):
     dataset = [
         {'id': 'sc-1', 'tipo': 'single_chunk', 'particion': 'prueba', 'idioma': 'en', 'grupo': 'sc-1',
@@ -136,11 +189,9 @@ def test_evaluar_end_to_end(chroma, tmp_path, monkeypatch):
          'respuesta_esperada': 'r', 'chunk_ids': ['guide/classes#001']},
     ]
     (tmp_path / 'dataset.json').write_text(json.dumps(dataset))
-    monkeypatch.setitem(versions.VERSIONS, 'v0_naive', lambda k, chroma_dir, collection: NaiveRAG(
-        DenseRetriever(AxisEmbeddings(), chroma_dir, collection, k), EchoLLM(), k))
-    monkeypatch.setattr(evaluar, 'create_chat', lambda spec, **kw: EchoLLM(spec))
-    evaluar.main(['--system', 'v0_naive', '--dataset', str(tmp_path / 'dataset.json'), '--chroma-dir', str(chroma), '--k', '1',
-                  '--collection', 'mdn_v0_headings_axis-model', '--results', str(tmp_path / 'res'), '--workers', '2'])
+    serve(monkeypatch, lambda: fake_version(str(chroma), 'mdn_v0_headings_axis-model', k=1))
+    evaluar.main(['--system', 'v0_naive', '--dataset', str(tmp_path / 'dataset.json'),
+                  '--results', str(tmp_path / 'res'), '--workers', '2'])
 
     (run,) = (tmp_path / 'res').iterdir()
     rows = [json.loads(line) for line in (run / 'answers.jsonl').read_text().splitlines()]
@@ -181,8 +232,7 @@ def test_topk_sweep_end_to_end(chroma, tmp_path, monkeypatch):
          'chunk_ids': ['guide/classes#001']},
     ]
     (tmp_path / 'dataset.json').write_text(json.dumps(dataset))
-    monkeypatch.setitem(versions.VERSIONS, 'v0_naive', lambda k, chroma_dir, collection: NaiveRAG(
-        DenseRetriever(AxisEmbeddings(), chroma_dir, collection, k), EchoLLM(), k))
+    monkeypatch.setitem(versions.VERSIONS, 'v0_naive', fake_version)
     monkeypatch.setattr(topk_sweep, 'create_chat', lambda spec, **kw: EchoLLM(spec))
     config = topk_sweep.main(['--system', 'v0_naive', '--dataset', str(tmp_path / 'dataset.json'), '--chroma-dir', str(chroma),
                               '--collection', 'mdn_v0_headings_axis-model', '--results', str(tmp_path / 'res'),
@@ -287,8 +337,7 @@ def test_threshold_sweep_end_to_end(chroma, tmp_path, monkeypatch):
          'pregunta': 'hola', 'respuesta_esperada': 's'},
     ]
     (tmp_path / 'dataset.json').write_text(json.dumps(dataset))
-    monkeypatch.setitem(versions.VERSIONS, 'v0_naive', lambda k, chroma_dir, collection: NaiveRAG(
-        DenseRetriever(AxisEmbeddings(), chroma_dir, collection, k), EchoLLM(), k))
+    monkeypatch.setitem(versions.VERSIONS, 'v0_naive', fake_version)
     monkeypatch.setattr(threshold_sweep, 'create_chat', lambda spec, **kw: EchoLLM(spec))
     config = threshold_sweep.main(['--system', 'v0_naive', '--dataset', str(tmp_path / 'dataset.json'), '--chroma-dir', str(chroma),
                                    '--collection', 'mdn_v0_headings_axis-model', '--results', str(tmp_path / 'res'),

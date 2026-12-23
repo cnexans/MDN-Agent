@@ -4,7 +4,7 @@ Sin umbral de evidencia, sin reescritura de la query y sin reranking: es el base
 la conversación se le pasa al LLM, pero la búsqueda usa solo la pregunta actual.
 """
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from backend.llm.chat import ChatModel
 from backend.rag.retrieval.dense import Chunk, DenseRetriever, filter_by_score
@@ -26,11 +26,13 @@ class Answer:
         text: texto generado, con citas [n].
         chunks: chunks recuperados; la cita [n] es chunks[n-1].
         prompt: mensaje de usuario que se le mandó al LLM.
+        usage: tokens de la generación según la API (input, cached, output, reasoning).
     """
     question: str
     text: str
     chunks: list[Chunk]
     prompt: str
+    usage: dict = field(default_factory=dict)
 
     @property
     def citations(self) -> list[int]:
@@ -93,19 +95,29 @@ class NaiveRAG:
             'tokens': {'embeddings': self.retriever.model.tokens_used, 'generation': self.llm.tokens_used},
         }
 
+    def retrieve(self, question: str) -> list[Chunk]:
+        """Los k chunks más similares a la pregunta que pasan el umbral de relevancia."""
+        return filter_by_score(self.retriever.retrieve(question, self.k), self.min_score)
+
+    def retrieve_many(self, questions: list[str]) -> list[list[Chunk]]:
+        """retrieve para varias preguntas, con los embeddings en lote (para la evaluación)."""
+        return [filter_by_score(chunks, self.min_score) for chunks in self.retriever.retrieve_many(questions, self.k)]
+
     def answer(self, question: str, chunks: list[Chunk] | None = None,
                history: list[dict] | None = None) -> Answer:
         """Responde una pregunta con citas a los chunks recuperados.
 
         Args:
             question: la pregunta del usuario.
-            chunks: chunks ya recuperados (la evaluación los recupera en lote). Si es None, los recupera.
+            chunks: chunks ya recuperados con retrieve_many (la evaluación los recupera en lote). Si es None,
+                los recupera con retrieve.
             history: mensajes previos de la conversación, que se le pasan al LLM antes de la pregunta.
 
         Returns:
             La respuesta con los chunks usados y el prompt.
         """
         if chunks is None:
-            chunks = filter_by_score(self.retriever.retrieve(question, self.k), self.min_score)
+            chunks = self.retrieve(question)
         prompt = build_prompt(question, chunks)
-        return Answer(question, self.llm.complete(SYSTEM, prompt, history), chunks, prompt)
+        text = self.llm.complete(SYSTEM, prompt, history)
+        return Answer(question, text, chunks, prompt, getattr(self.llm, 'last_usage', {}))

@@ -2,16 +2,23 @@
 
 Cada versión se llama v<N>_<técnica> (v0_naive, v1_rerank, ...) y vive en su carpeta backend/rag/<nombre>/.
 Cada una usa una versión del chunking (backend/rag/chunking/versions.py), que define su colección de Chroma.
-La API la expone en /<vN>/predict (ver prefix), y evaluar.py, topk_sweep.py y plots.py la eligen con
---system <nombre>.
+La API la expone en /<vN>/predict (ver prefix), y evaluar.py, topk_sweep.py, threshold_sweep.py y plots.py
+la eligen con --system <nombre>.
 
-Cada versión expone:
-    retriever.retrieve_many(questions, k) -> list[list[Chunk]]   recuperación en lote
-    answer(question, chunks=None, history=None) -> Answer        respuesta con citas
-    describe() -> dict                                           configuración y tokens consumidos
-    k                                                            chunks que usa por defecto
+Cada versión define su propia configuración (k, umbral de relevancia, modelos...), elegida con los barridos.
+La API y la evaluación la arman con la misma función, así que la API sirve exactamente lo que se evaluó.
+Los barridos pueden pisar k y min_score para explorar otros valores.
 
-Para sumar una versión nueva, se agrega su función a VERSIONS.
+La función de cada versión recibe (chroma_dir='data/chroma', collection=None, k=None, min_score=None);
+k y min_score en None significan "los de la versión". La versión armada expone:
+    retrieve(question) -> list[Chunk]                             su estrategia de recuperación completa
+    retrieve_many(questions) -> list[list[Chunk]]                 lo mismo, en lote (evaluación)
+    answer(question, chunks=None, history=None) -> Answer         respuesta con citas
+    describe() -> dict                                            configuración y tokens consumidos
+    k, min_score                                                  configuración de recuperación
+
+Para sumar una versión nueva, se agrega su función a VERSIONS; la API, evaluar.py y los barridos la usan sin
+cambios.
 """
 import os
 
@@ -24,25 +31,32 @@ from backend.rag.v0_naive import NaiveRAG
 EMBEDDING_MODEL = 'text-embedding-3-small'
 
 
-def naive(name: str, generation_model: str, k: int, chroma_dir: str, collection: str | None) -> NaiveRAG:
-    """Naive RAG sobre el chunking v0_headings: búsqueda densa en Chroma, top-k chunks en el prompt y el modelo
-    de OpenAI dado con temperatura 0."""
+def naive(name: str, generation_model: str, k: int, min_score: float | None, chroma_dir: str,
+          collection: str | None) -> NaiveRAG:
+    """Naive RAG sobre el chunking v0_headings: búsqueda densa en Chroma, top-k chunks (opcionalmente filtrados
+    por umbral de relevancia) en el prompt y el modelo de OpenAI dado con temperatura 0."""
     api_key = os.environ.get('OPENAI_API_KEY')
     collection = collection or default_collection_name(EMBEDDING_MODEL, 'v0_headings')
     retriever = DenseRetriever(OpenAIEmbeddings(EMBEDDING_MODEL, api_key), chroma_dir, collection, k)
-    rag = NaiveRAG(retriever, OpenAIChat(generation_model, api_key, temperature=0), k)
+    rag = NaiveRAG(retriever, OpenAIChat(generation_model, api_key, temperature=0), k, min_score)
     rag.name, rag.chunker = name, 'v0_headings'
     return rag
 
 
-def build_v0_naive(k: int, chroma_dir: str = 'data/chroma', collection: str | None = None) -> NaiveRAG:
-    """v0: naive RAG con gpt-4.1-mini."""
-    return naive('v0_naive', 'gpt-4.1-mini', k, chroma_dir, collection)
+def build_v0_naive(chroma_dir: str = 'data/chroma', collection: str | None = None, k: int | None = None,
+                   min_score: float | None = None) -> NaiveRAG:
+    """v0: naive RAG con gpt-4.1-mini. k=15 según su barrido de top-k (20261220-132043_sweep_v0_naive_2judges);
+    sin umbral."""
+    return naive('v0_naive', 'gpt-4.1-mini', k or 15, min_score, chroma_dir, collection)
 
 
-def build_v1_naive_luna(k: int, chroma_dir: str = 'data/chroma', collection: str | None = None) -> NaiveRAG:
-    """v1: el mismo naive RAG con gpt-6-luna, más nuevo y 3 a 4 veces más barato por token que gpt-4.1-mini."""
-    return naive('v1_naive_luna', 'gpt-6-luna', k, chroma_dir, collection)
+def build_v1_naive_luna(chroma_dir: str = 'data/chroma', collection: str | None = None, k: int | None = None,
+                        min_score: float | None = None) -> NaiveRAG:
+    """v1: el mismo naive RAG con gpt-6-luna, más nuevo y 3 a 4 veces más barato por token que gpt-4.1-mini.
+    k=20 según su barrido de top-k (20261222-202217_sweep_v1_naive_luna) y umbral 0.3 según su barrido de
+    umbral (20261222-202916_threshold_v1_naive_luna)."""
+    return naive('v1_naive_luna', 'gpt-6-luna', k or 20, 0.3 if min_score is None else min_score,
+                 chroma_dir, collection)
 
 
 VERSIONS = {

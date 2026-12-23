@@ -2,16 +2,13 @@
 
     make dev-ui
 """
-import os
 from pathlib import Path
 
 import streamlit as st
 from dotenv import load_dotenv
 
-from backend.llm.chat import OpenAIChat
-from backend.rag.embeddings import OpenAIEmbeddings
-from backend.rag.v0_naive import SYSTEM, NaiveRAG
-from backend.rag.retrieval import DenseRetriever
+from backend.rag.v0_naive import SYSTEM
+from backend.rag.versions import DEFAULT_VERSION, VERSIONS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(REPO_ROOT / '.env', override=True)
@@ -20,24 +17,22 @@ st.set_page_config(page_title='MDN RAG · dev', layout='wide')
 
 
 @st.cache_resource
-def get_rag(chroma_dir: str) -> NaiveRAG:
-    """Arma el naive RAG una sola vez por carpeta de Chroma."""
-    api_key = os.environ.get('OPENAI_API_KEY')
-    retriever = DenseRetriever(OpenAIEmbeddings('text-embedding-3-small', api_key), chroma_dir)
-    return NaiveRAG(retriever, OpenAIChat('gpt-6-luna', api_key, temperature=0))
+def get_rag(version: str, chroma_dir: str):
+    """Arma la versión del RAG una sola vez, con la misma configuración que la API y la evaluación."""
+    return VERSIONS[version](chroma_dir)
 
 
 with st.sidebar:
     st.header('Configuración')
+    version = st.selectbox('Versión del RAG', list(VERSIONS), index=list(VERSIONS).index(DEFAULT_VERSION))
     chroma_dir = st.text_input('Carpeta de Chroma', 'data/chroma')
-    k = st.slider('top-k', 1, 20, 5)
     show_prompt = st.checkbox('Mostrar prompt')
 
-rag = get_rag(chroma_dir)
-rag.k = k
-st.sidebar.caption(f'Colección `{rag.retriever.collection_name}` · {rag.retriever.collection.count()} chunks')
+rag = get_rag(version, chroma_dir)
+st.sidebar.caption(f'Colección `{rag.retriever.collection_name}` · {rag.retriever.collection.count()} chunks · '
+                   f'k={rag.k} · umbral={rag.min_score}')
 
-st.title('MDN RAG · naive')
+st.title(f'MDN RAG · {version}')
 with st.form('query'):
     question = st.text_area('Pregunta', placeholder='How do closures capture variables?')
     submitted = st.form_submit_button('Preguntar')
