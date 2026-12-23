@@ -1,6 +1,7 @@
 """Versiones del RAG: nombre -> función que arma esa versión.
 
-Cada versión se llama v<N>_<técnica> (v0_naive, v1_rerank, ...) y vive en su carpeta backend/rag/<nombre>/.
+Cada versión se llama v<N>_<técnica> (v0_naive, v1_rerank, ...) y su código vive en backend/rag/v<N>_<técnica>/.
+Las variantes de una misma técnica (por ejemplo, distintos prompts) se distinguen con una letra: v2a_..., v2b_...
 Cada una usa una versión del chunking (backend/rag/chunking/versions.py), que define su colección de Chroma.
 La API la expone en /<vN>/predict (ver prefix), y evaluar.py, topk_sweep.py, threshold_sweep.py y plots.py
 la eligen con --system <nombre>.
@@ -27,6 +28,7 @@ from backend.rag.embeddings import OpenAIEmbeddings
 from backend.rag.ingestion.ingestor import default_collection_name
 from backend.rag.retrieval import DenseRetriever
 from backend.rag.v0_naive import NaiveRAG
+from backend.rag.v2_query_rewriting import QueryRewritingRAG
 
 EMBEDDING_MODEL = 'text-embedding-3-small'
 
@@ -59,14 +61,51 @@ def build_v1_naive_luna(chroma_dir: str = 'data/chroma', collection: str | None 
                  chroma_dir, collection)
 
 
+def query_rewriting(name: str, prompt: str, chroma_dir: str, collection: str | None, k: int | None,
+                    min_score: float | None) -> QueryRewritingRAG:
+    """v1 (gpt-6-luna, k=20, umbral 0.3) con reescritura de la query por gpt-6-luna con el prompt dado (ver
+    backend/rag/v2_query_rewriting). k y umbral son los de v1: no se barrieron de nuevo."""
+    api_key = os.environ.get('OPENAI_API_KEY')
+    collection = collection or default_collection_name(EMBEDDING_MODEL, 'v0_headings')
+    k = k or 20
+    retriever = DenseRetriever(OpenAIEmbeddings(EMBEDDING_MODEL, api_key), chroma_dir, collection, k)
+    rag = QueryRewritingRAG(retriever, OpenAIChat('gpt-6-luna', api_key, temperature=0),
+                            OpenAIChat('gpt-6-luna', api_key, temperature=0), prompt, k,
+                            0.3 if min_score is None else min_score)
+    rag.name, rag.chunker = name, 'v0_headings'
+    return rag
+
+
+def build_v2a_rewrite_luna(chroma_dir: str = 'data/chroma', collection: str | None = None, k: int | None = None,
+                           min_score: float | None = None) -> QueryRewritingRAG:
+    """v2a: se busca con una query en inglés con los términos de la guía. Es la mejor de las tres variantes en el
+    modo fracción (corridas 20261222-2332*_f0.25) y la versión por defecto."""
+    return query_rewriting('v2a_rewrite_luna', 'rewrite', chroma_dir, collection, k, min_score)
+
+
+def build_v2b_hyde_luna(chroma_dir: str = 'data/chroma', collection: str | None = None, k: int | None = None,
+                        min_score: float | None = None) -> QueryRewritingRAG:
+    """v2b: HyDE, se busca con un pasaje hipotético de la guía que respondería la pregunta."""
+    return query_rewriting('v2b_hyde_luna', 'hyde', chroma_dir, collection, k, min_score)
+
+
+def build_v2c_multi_query_luna(chroma_dir: str = 'data/chroma', collection: str | None = None, k: int | None = None,
+                               min_score: float | None = None) -> QueryRewritingRAG:
+    """v2c: se busca con tres queries en inglés y con la pregunta original."""
+    return query_rewriting('v2c_multi_query_luna', 'multi_query', chroma_dir, collection, k, min_score)
+
+
 VERSIONS = {
     'v0_naive': build_v0_naive,
     'v1_naive_luna': build_v1_naive_luna,
+    'v2a_rewrite_luna': build_v2a_rewrite_luna,
+    'v2b_hyde_luna': build_v2b_hyde_luna,
+    'v2c_multi_query_luna': build_v2c_multi_query_luna,
 }
 
-DEFAULT_VERSION = 'v1_naive_luna'
+DEFAULT_VERSION = 'v2a_rewrite_luna'
 
 
 def prefix(version: str) -> str:
-    """Prefijo de rutas de una versión: 'v0_naive' -> 'v0'."""
+    """Prefijo de rutas de una versión: 'v0_naive' -> 'v0', 'v2a_rewrite_luna' -> 'v2a'."""
     return version.split('_', 1)[0]

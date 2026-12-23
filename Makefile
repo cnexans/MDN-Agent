@@ -28,7 +28,8 @@ rag:
 	$(PYTHON) -m backend.rag.ingestion.main $(ARGS)
 
 # Preguntas de evaluación: single_chunk, multi_chunk, distractoras (fuera_de_dominio) y variantes con errores (typos).
-# Escribe evaluacion/generated/*.jsonl y arma evaluacion/dataset.json (sumando evaluacion/fixed.json si existe).
+# Escribe evaluacion/generated/*.jsonl y arma evaluacion/dataset.json (sumando las preguntas escritas a mano de
+# evaluacion/manual_questions.jsonl, que se validan contra los chunks).
 #
 #   make generate-eval                                # todo, en en/es/pt: 20 single + 10 multi + 5 distractoras por categoría, + 2 typos c/u
 #   make generate-eval ARGS="--dry-run"               # qué chunks y pares usaría, sin llamar al LLM
@@ -38,6 +39,8 @@ rag:
 #   make generate-eval ARGS="--languages es pt"       # solo español y portugués
 #   make generate-eval ARGS="--types distractors --n-distractors 10 --categories saludos offtopic"
 #   make generate-eval ARGS="--types informal"         # solo variantes informales en español
+#   make generate-eval ARGS="--types plain --n-plain 20"   # suma preguntas sin términos técnicos (sin variantes)
+#   make generate-eval ARGS="--types manual"           # solo rearma el dataset tras editar las preguntas manuales
 #   make generate-eval ARGS="--types typos --typo-variants 3 --typo-rate 0.1"   # solo variantes, sin LLM
 #   make generate-eval ARGS="--help"                  # todas las opciones
 generate-eval:
@@ -51,6 +54,9 @@ generate-eval:
 #   make eval ARGS="--limit 20"                       # prueba rápida
 #   make eval ARGS="--judges openai:gpt-6.1-terra openai:gpt-6.1-sol bedrock:global.anthropic.claude-sonnet-4-6"   # panel de jueces
 #   make eval ARGS="--ragas openai:gpt-6.1-terra"     # suma las métricas de RAGAS
+#   make eval ARGS="--system v2a_rewrite_luna --fraction 0.25 --baseline evaluacion/resultados/<corrida>"
+#                                                     # modo fracción: 25% de los grupos de cada tipo, comparado
+#                                                     # contra otra corrida en las mismas preguntas
 #   make eval ARGS="--help"                           # todas las opciones
 eval:
 	$(PYTHON) -m evaluacion.evaluar $(ARGS)

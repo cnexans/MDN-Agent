@@ -9,6 +9,8 @@ from evaluacion.generation import main as gen
 from evaluacion.generation.files import merge, read_jsonl, write_jsonl
 from evaluacion.generation.distractors import CATEGORIES, Messages, generate_distractors
 from evaluacion.generation.informal import Rewrites, informal_variants, rewrite_batch
+from evaluacion.generation.manual import load_manual
+from evaluacion.generation.plain_questions import code_identifiers, generate_plain, violations
 from evaluacion.generation.title_questions import document_order, format_chunks, generate_from_titles
 from evaluacion.generation.typos import add_typos, typo_variants
 from evaluacion.generation.questions import (LANGUAGES, QuestionAnswer, candidate_pairs, eligible, generate_multi,
@@ -149,20 +151,18 @@ def test_write_and_read_jsonl(tmp_path):
     assert read_jsonl(tmp_path / 'x.jsonl') == rows
 
 
-def test_merge_merges_generated_and_fixed(tmp_path):
+def test_merge_merges_generated_and_manual(tmp_path):
     write_jsonl(tmp_path / 'gen' / 'single_chunk.jsonl', [{'id': 'sc-1', 'tipo': 'single_chunk'}])
     write_jsonl(tmp_path / 'gen' / 'multi_chunk.jsonl', [{'id': 'mc-1', 'tipo': 'multi_chunk'}])
-    (tmp_path / 'fixed.json').write_text(json.dumps([{'id': 'fd-1', 'tipo': 'fuera_de_dominio'}]))
-    counts = merge(tmp_path / 'gen', tmp_path / 'fixed.json', tmp_path / 'dataset.json')
+    counts = merge(tmp_path / 'gen', tmp_path / 'dataset.json', [{'id': 'fd-1', 'tipo': 'fuera_de_dominio'}])
     assert counts == {'multi_chunk': 1, 'single_chunk': 1, 'fuera_de_dominio': 1}
     assert len(json.loads((tmp_path / 'dataset.json').read_text())) == 3
 
 
 def test_merge_rejects_repeated_ids(tmp_path):
     write_jsonl(tmp_path / 'gen' / 'single_chunk.jsonl', [{'id': 'x', 'tipo': 'single_chunk'}])
-    (tmp_path / 'fixed.json').write_text(json.dumps([{'id': 'x', 'tipo': 'fuera_de_dominio'}]))
     with pytest.raises(ValueError, match='repetidos'):
-        merge(tmp_path / 'gen', tmp_path / 'fixed.json', tmp_path / 'dataset.json')
+        merge(tmp_path / 'gen', tmp_path / 'dataset.json', [{'id': 'x', 'tipo': 'fuera_de_dominio'}])
 
 
 # --- CLI -------------------------------------------------------------------
@@ -175,7 +175,7 @@ def write_csv(tmp_path):
 
 def cli_args(tmp_path):
     return ['--csv', str(write_csv(tmp_path)), '--generated', str(tmp_path / 'gen'),
-            '--fixed', str(tmp_path / 'fixed.json'), '--dataset', str(tmp_path / 'dataset.json'),
+            '--manual', str(tmp_path / 'manual.jsonl'), '--dataset', str(tmp_path / 'dataset.json'),
             '--llm', 'fake']
 
 
@@ -190,7 +190,7 @@ def test_main_dry_run_does_not_call_llm_nor_write(tmp_path, monkeypatch):
 def test_main_writes_jsonl_and_dataset(tmp_path, monkeypatch):
     monkeypatch.setitem(gen.LLMS, 'fake', lambda: FakeLLM())
     gen.main([*cli_args(tmp_path), '--n-single', '2', '--n-multi', '1', '--n-title', '1', '--n-distractors', '2',
-              '--typo-variants', '1'])
+              '--n-plain', '1', '--typo-variants', '1'])
     langs = len(LANGUAGES)
     assert len(read_jsonl(tmp_path / 'gen' / 'single_chunk.jsonl')) == 2 * langs
     assert len(read_jsonl(tmp_path / 'gen' / 'multi_chunk.jsonl')) == 1 * langs
@@ -200,8 +200,10 @@ def test_main_writes_jsonl_and_dataset(tmp_path, monkeypatch):
     assert len(read_jsonl(tmp_path / 'gen' / 'typos.jsonl')) == base
     informal = read_jsonl(tmp_path / 'gen' / 'informal.jsonl')
     assert len(informal) == base // langs and {r['idioma'] for r in informal} == {'es'}
+    plain = read_jsonl(tmp_path / 'gen' / 'plain_questions.jsonl')
+    assert len(plain) == 1 * langs and {r['origen'] for r in plain} == {'sin_terminos'}   # sin variantes
     dataset = json.loads((tmp_path / 'dataset.json').read_text())
-    assert len(dataset) == 2 * base + len(informal)
+    assert len(dataset) == 2 * base + len(informal) + len(plain)
 
 
 def test_main_languages_option(tmp_path, monkeypatch):
@@ -415,3 +417,96 @@ def test_main_title_type_writes_file_and_variants(tmp_path, monkeypatch):
     assert len(rows) == 1 and rows[0]['origen'] == 'titulo'
     variants = read_jsonl(tmp_path / 'gen' / 'typos.jsonl') + read_jsonl(tmp_path / 'gen' / 'informal.jsonl')
     assert {r['variacion_de'] for r in variants} == {rows[0]['id']}
+
+
+# --- preguntas sin términos técnicos ---------------------------------------
+
+def test_violations_finds_terms_identifiers_and_code():
+    idents = code_identifiers('Use `new WeakMap()` or `Array.prototype.map` and `obj.size`; ```js\nconst s = new Set();\n```')
+    assert {'WeakMap', 'Array.prototype.map', 'Array', 'Set', 'obj.size'} <= idents
+    assert violations('How do I keep a list of things without repeats?', idents) == []
+    assert violations('¿Cómo uso un Set para no repetir?', idents) == ['Set', 'set']
+    assert violations('Como filtro arrays e objetos?', set()) == ['array', 'objeto']        # plural incluido
+    assert violations('What does `x => y` do?', set()) == ['=>', '`']
+    assert violations('Can I settle this offset?', set()) == []                           # palabra entera
+
+
+class PlainLLM(ChatModel):
+    """Primer intento con un término técnico en los chunks con 'Map'; el segundo, sin él salvo en 'Proxy'."""
+    name = 'plain-llm'
+
+    def __init__(self):
+        self.prompts = []
+
+    def generate(self, system, user, schema):
+        self.prompts.append(user)
+        retry = 'not allowed' in user
+        technical = ('Map' in user and not retry) or 'Proxy' in user
+        langs = [f for f in schema.model_fields if f != 'answerable']
+        q = 'How do I use a map here?' if technical else 'How do I look things up by a name?'
+        return schema(answerable='STUB' not in user,
+                      **{l: QuestionAnswer(question=q, answer=f'Use Map ({l}).') for l in langs})
+
+
+def test_generate_plain_retries_once_and_discards_technical_questions():
+    pool = pd.DataFrame([{'id': f'g/{name}#000', 'doc_id': f'g/{name}', 'heading': '', 'text': text, 'slug': name,
+                          'title': name, 'n_tokens': 60} for name, text in
+                         [('maps', 'A `Map` holds pairs.'), ('proxies', 'A `Proxy` wraps.'), ('stub', 'STUB')]])
+    llm = PlainLLM()
+    rows = list(generate_plain(pool, llm, n=5, languages=['en', 'es']))
+    assert {r['chunk_ids'][0] for r in rows} == {'g/maps#000'}                     # proxies: falla dos veces
+    assert {r['origen'] for r in rows} == {'sin_terminos'} and {r['tipo'] for r in rows} == {'single_chunk'}
+    assert rows[0]['pregunta'] == 'How do I look things up by a name?' and 'Map' in rows[0]['respuesta_esperada']
+    assert len(rows) == 2 and rows[0]['grupo'] == rows[1]['grupo'] == 'pl-g/maps#000'
+    assert sum('not allowed' in p for p in llm.prompts) == 2                        # un reintento por chunk técnico
+    assert all('Words to avoid in this case' in p for p in llm.prompts)
+
+
+# --- preguntas manuales ----------------------------------------------------
+
+def manual_row(**fields):
+    row = {'id': 'man-x-es', 'grupo': 'man-x', 'tipo': 'single_chunk', 'idioma': 'es', 'pregunta': '¿q?',
+           'respuesta_esperada': 'r.', 'chunk_ids': ['guide/closures#000'], 'autor': 'humano'}
+    return {**row, **fields}
+
+
+def test_load_manual_fills_partition_document_and_slugs(tmp_path):
+    rows = [manual_row(), manual_row(id='man-x-en', idioma='en'),
+            manual_row(id='man-y-es', grupo=None, tipo='multi_chunk', chunk_ids=['guide/closures#001', 'guide/functions#000']),
+            manual_row(id='man-z-es', grupo=None, tipo='sin_cobertura', chunk_ids=[])]
+    write_jsonl(tmp_path / 'manual.jsonl', rows)
+    out = {r['id']: r for r in load_manual(tmp_path / 'manual.jsonl', make_chunks())}
+    assert out['man-x-es']['particion'] == out['man-x-en']['particion'] == partition('man-x', 0.3)   # mismo grupo
+    assert out['man-x-es']['documento'] == 'guide/closures' and out['man-x-es']['slugs'] == ['Guide/Closures']
+    assert out['man-y-es']['grupo'] == 'man-y-es' and out['man-y-es']['slugs'] == ['Guide/Closures', 'Guide/Functions']
+    assert 'slugs' not in out['man-z-es'] and out['man-z-es']['chunk_ids'] == []
+    assert {r['origen'] for r in out.values()} == {'manual'} and out['man-x-es']['autor'] == 'humano'
+
+
+def test_load_manual_lists_every_problem(tmp_path):
+    (tmp_path / 'manual.jsonl').write_text('\n'.join([
+        json.dumps(manual_row(chunk_ids=['guide/nope#000'])),
+        json.dumps(manual_row(id='b', tipo='sin_cobertura')),
+        json.dumps(manual_row(id='c', chunk_ids=['guide/closures#000', 'guide/closures#001'])),
+        json.dumps(manual_row(id='d', idioma='fr', respuesta_esperada='')),
+        '{no es json',
+    ]))
+    with pytest.raises(ValueError) as e:
+        load_manual(tmp_path / 'manual.jsonl', make_chunks())
+    for text in ['chunk inexistente: guide/nope#000', 'sin_cobertura no lleva chunk_ids', 'usar multi_chunk',
+                 'falta respuesta_esperada', 'no es JSON']:
+        assert text in str(e.value)
+
+
+def test_load_manual_without_file_is_empty(tmp_path):
+    assert load_manual(tmp_path / 'nope.jsonl', make_chunks()) == []
+
+
+def test_main_only_manual_rebuilds_dataset_without_llm(tmp_path, monkeypatch):
+    monkeypatch.setitem(gen.LLMS, 'fake', lambda: FakeLLM())
+    gen.main([*cli_args(tmp_path), '--types', 'single', '--n-single', '1', '--languages', 'en'])
+    write_jsonl(tmp_path / 'manual.jsonl', [manual_row()])
+    monkeypatch.setitem(gen.LLMS, 'fake', lambda: pytest.fail('no debería crear el LLM'))
+    gen.main([*cli_args(tmp_path), '--types', 'manual', '--manual', str(tmp_path / 'manual.jsonl')])
+    dataset = json.loads((tmp_path / 'dataset.json').read_text())
+    assert 'man-x-es' in {r['id'] for r in dataset} and len(dataset) == 1 + 2 + 1   # single + 2 typos + manual

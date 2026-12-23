@@ -7,6 +7,16 @@ evaluacion/resultados/. Con la API levantada (make api), desde la raíz:
     python -m evaluacion.evaluar --api-url http://otro-host:8000
     python -m evaluacion.evaluar --judges openai:gpt-6.1-terra openai:gpt-6.1-sol bedrock:global.anthropic.claude-sonnet-4-6
     python -m evaluacion.evaluar --ragas openai:gpt-6.1-terra # suma las métricas de RAGAS
+    python -m evaluacion.evaluar --system v2a_rewrite_luna --fraction 0.25 --baseline evaluacion/resultados/<corrida>
+
+Modo fracción (--fraction): para estimar rápido si un cambio (otro modelo, otro prompt, otra versión) mejora,
+sin correr todo el eval. Evalúa una fracción de los grupos de cada tipo (un grupo es una pregunta con sus
+traducciones y variantes), elegidos por hash con --seed: siempre los mismos para la misma fracción y semilla,
+así dos versiones se comparan en las mismas preguntas, y la fracción chica es parte de la grande. Con
+--baseline <corrida> compara, en las preguntas que tienen las dos corridas, la correctness y el recall contra
+los de esa corrida (por ejemplo, la última corrida completa de la versión actual), con la diferencia pareada e
+IC bootstrap al 95% remuestreando grupos. Con pocas preguntas el IC es ancho: sirve para descartar o
+priorizar cambios; el resultado que se informa es el de la corrida completa.
 
 Por cada pregunta llama a POST /<vN>/predict con debug=true, igual que cualquier cliente: la versión responde
 con su propia configuración (k, umbral, modelos) y el estado de debug trae los chunks recuperados, las citas,
@@ -44,8 +54,8 @@ from pydantic import BaseModel
 from backend.llm.chat import ChatModel, create_chat
 from backend.log import setup_logging
 from backend.rag.versions import DEFAULT_VERSION, VERSIONS, prefix
-from evaluacion.generation.files import write_jsonl
-from evaluacion.metrics import SCORES, document_metrics, retrieval_metrics, summarize
+from evaluacion.generation.files import read_jsonl, write_jsonl
+from evaluacion.metrics import SCORES, bootstrap_ci, document_metrics, retrieval_metrics, summarize
 
 logger = logging.getLogger(__name__)
 
@@ -138,8 +148,9 @@ def predict_via_api(client: httpx.Client, route: str, question: str) -> dict:
         question: la pregunta.
 
     Returns:
-        answer, citations, valid_citations, chunks (chunk_id, score, slug, text), usage, trace_id, latency_ms
-        y config (la configuración de la versión que respondió, sin tokens).
+        answer, citations, valid_citations, chunks (chunk_id, score, slug, text), usage, trace_id, latency_ms,
+        config (la configuración de la versión que respondió, sin tokens) y, en las versiones con reescritura
+        de la query, rewrite (queries con las que se buscó y sus tokens).
     """
     r = client.post(f'{route}/predict', json={'user': 'evaluacion', 'prompt': question, 'debug': True})
     r.raise_for_status()
@@ -150,6 +161,7 @@ def predict_via_api(client: httpx.Client, route: str, question: str) -> dict:
         'citations': state['citations'], 'valid_citations': state['valid_citations'],
         'chunks': [{key: d.get(key) for key in ('chunk_id', 'score', 'slug', 'text')} for d in state['retrieved_docs']],
         'usage': state.get('usage') or {}, 'latency_ms': state.get('latency_ms'), 'config': state['config'],
+        **({'rewrite': state['rewrite']} if state.get('rewrite') else {}),
     }
 
 
@@ -181,6 +193,8 @@ def score_question(q: dict, predict: Callable[[dict], dict], judges: list[ChatMo
                    answer=p['answer'], citations=p['citations'], valid_citations=p['valid_citations'],
                    contexts=[c['text'] for c in chunks], generation_usage=p.get('usage') or {},
                    **{key: p[key] for key in ('trace_id', 'latency_ms', 'config') if key in p})
+        if 'rewrite' in p:
+            row.update(queries=p['rewrite']['queries'], rewrite_usage=p['rewrite']['usage'])
         if q.get('chunk_ids'):
             row.update(retrieval_metrics([c['chunk_id'] for c in chunks], q['chunk_ids'], k))
         if q.get('slugs'):
@@ -215,6 +229,62 @@ def evaluate_question(q: dict, chunks, rag, judges: list[ChatModel], k: int) -> 
         k: corte para las métricas de recuperación.
     """
     return score_question(q, lambda q: prediction_from_answer(rag.answer(q['pregunta'], chunks)), judges, k)
+
+
+def sample_fraction(questions: list[dict], fraction: float, seed: int = 0) -> list[dict]:
+    """Fracción de las preguntas para el modo fracción: grupos enteros, la misma fracción en cada tipo.
+
+    Args:
+        questions: preguntas del dataset.
+        fraction: fracción de los grupos de cada tipo (entre 0 y 1); al menos un grupo por tipo.
+        seed: semilla del orden de los grupos.
+
+    Returns:
+        Las preguntas de los grupos elegidos, en el orden del dataset. Los grupos se ordenan por el hash de
+        (semilla, grupo), así que la elección no depende de la versión evaluada y una fracción más chica
+        es parte de una más grande.
+    """
+    groups = {}
+    for q in questions:
+        groups.setdefault(q['tipo'], set()).add(q.get('grupo', q['id']))
+    chosen = set()
+    for tipo, names in groups.items():
+        ranked = sorted(names, key=lambda g: hashlib.sha256(f'{seed}:{g}'.encode()).hexdigest())
+        chosen |= {(tipo, g) for g in ranked[:max(1, round(fraction * len(ranked)))]}
+    return [q for q in questions if (q['tipo'], q.get('grupo', q['id'])) in chosen]
+
+
+def compare_with_baseline(results: pd.DataFrame, baseline_dir: Path) -> pd.DataFrame:
+    """Compara la corrida con otra en las preguntas que tienen las dos (diferencia pareada).
+
+    Args:
+        results: filas de la corrida (sin errores).
+        baseline_dir: carpeta de la corrida de referencia (con answers.jsonl).
+
+    Returns:
+        Por tipo y en total ('todas'): n, correctness de la corrida y de la referencia, diferencia media e IC
+        bootstrap al 95% (remuestreando grupos), y recall de las dos (vacío en los tipos sin chunks esperados).
+
+    Raises:
+        SystemExit: si la referencia no tiene ninguna de las preguntas.
+    """
+    base = pd.DataFrame(read_jsonl(baseline_dir / 'answers.jsonl'))
+    if 'error' in base:
+        base = base[base['error'].isna()]
+    cols = [c for c in ('id', 'verdict', 'recall') if c in base]
+    m = results.merge(base[cols].rename(columns={c: f'{c}_baseline' for c in cols if c != 'id'}), on='id')
+    if m.empty:
+        raise SystemExit(f'La corrida de referencia {baseline_dir} no tiene ninguna de estas preguntas')
+    m['score'], m['score_baseline'] = m['verdict'].map(SCORES), m['verdict_baseline'].map(SCORES)
+    rows = {}
+    for name, d in [('todas', m), *m.groupby('tipo')]:
+        diff = d['score'] - d['score_baseline']
+        lo, hi = bootstrap_ci(diff.values, d['grupo'].values)
+        rows[name] = {'n': len(d), 'correctness': d['score'].mean(), 'baseline_correctness': d['score_baseline'].mean(),
+                      'diff': diff.mean(), 'ci_low': lo, 'ci_high': hi,
+                      'recall': d['recall'].mean() if 'recall' in d else None,
+                      'baseline_recall': d['recall_baseline'].mean() if 'recall_baseline' in d else None}
+    return pd.DataFrame.from_dict(rows, orient='index').rename_axis('tipo').astype(float).round(3)
 
 
 def api_client(url: str, api_key: str) -> httpx.Client:
@@ -264,6 +334,11 @@ def parse_args(argv=None):
     p.add_argument('--ragas', default=None, metavar='PROVEEDOR:MODELO',
                    help='calcula las métricas de RAGAS con este juez (por ahora, solo openai)')
     p.add_argument('--limit', type=int, default=None, help='evaluar solo las primeras N preguntas')
+    p.add_argument('--fraction', type=float, default=1.0,
+                   help='modo fracción: evaluar esta fracción de los grupos de cada tipo (por ejemplo 0.25)')
+    p.add_argument('--seed', type=int, default=0, help='semilla de los grupos del modo fracción')
+    p.add_argument('--baseline', default=None, metavar='CORRIDA',
+                   help='carpeta de otra corrida con la que comparar en las mismas preguntas')
     p.add_argument('--workers', type=int, default=8, help='preguntas en paralelo')
     p.add_argument('--name', default=None, help='nombre de la corrida (por defecto, el del sistema)')
     p.add_argument('--results', default='evaluacion/resultados')
@@ -273,13 +348,22 @@ def parse_args(argv=None):
 def main(argv=None):
     """Corre la evaluación, guarda los resultados e imprime el resumen."""
     args = parse_args(argv)
+    if not 0 < args.fraction <= 1:
+        raise SystemExit(f'--fraction debe estar entre 0 y 1 (se pasó {args.fraction})')
     load_dotenv(REPO_ROOT / '.env', override=True)
     dataset_bytes = Path(args.dataset).read_bytes()
     questions = json.loads(dataset_bytes)
     if args.partition != 'todas':
         questions = [q for q in questions if q['particion'] == args.partition]
+    if args.fraction < 1:
+        questions = sample_fraction(questions, args.fraction, args.seed)
     questions = questions[:args.limit]
-    logger.info('%d preguntas (partición %s)', len(questions), args.partition)
+    logger.info('%d preguntas (partición %s, fracción %s)', len(questions), args.partition, args.fraction)
+    if args.baseline:
+        baseline_judges = json.loads((Path(args.baseline) / 'config.json').read_text()).get('judges')
+        if baseline_judges != args.judges:
+            logger.warning('la referencia se juzgó con %s y esta corrida con %s: la comparación mezcla paneles',
+                           baseline_judges, args.judges)
 
     api_key = os.environ.get('EVAL_API_KEY') or os.environ.get('FRONTEND_API_KEY')
     if not api_key:
@@ -320,11 +404,15 @@ def main(argv=None):
     summaries = {
         'by_type': summarize(ok, ['tipo']),
         'by_type_and_variant': summarize(ok, ['tipo', 'variant']),
+        'by_origin': summarize(ok, ['tipo', 'origen']),
         'by_language': summarize(ok, ['idioma']),
     }
+    if args.baseline:
+        summaries['vs_baseline'] = compare_with_baseline(ok, Path(args.baseline))
 
     run_dir = Path(args.results) / f'{datetime.now():%Y%m%d-%H%M%S}_{args.name or args.system}'
     generation = sum_usage(row.get('generation_usage') for row in rows)
+    rewrite = sum_usage(row.get('rewrite_usage') for row in rows)
     config = {
         'date': datetime.now().isoformat(timespec='seconds'),
         'version': git_version(),
@@ -334,12 +422,17 @@ def main(argv=None):
         'dataset': args.dataset,
         'dataset_sha256': hashlib.sha256(dataset_bytes).hexdigest(),
         'partition': args.partition,
+        'fraction': args.fraction,
+        'seed': args.seed if args.fraction < 1 else None,
+        'baseline': args.baseline,
         'questions': len(questions),
         'errors': errors,
         'judges': args.judges,
         'ragas': ragas.describe() if ragas else None,
-        'usage': {'generation': generation, **usage_snapshot({j.spec: j for j in judges})},
+        'usage': {'generation': generation, **({'rewrite': rewrite} if rewrite else {}),
+                  **usage_snapshot({j.spec: j for j in judges})},
         'tokens': {'generation': generation.get('input', 0) + generation.get('output', 0),
+                   **({'rewrite': rewrite.get('input', 0) + rewrite.get('output', 0)} if rewrite else {}),
                    'judges': {j.spec: j.tokens_used for j in judges},
                    **({'ragas': ragas.tokens_used} if ragas else {})},
         'duration_s': round(duration, 1),

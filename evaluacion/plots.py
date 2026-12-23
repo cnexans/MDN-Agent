@@ -37,7 +37,7 @@ import pandas as pd  # noqa: E402
 from backend.log import setup_logging  # noqa: E402
 from backend.rag.versions import DEFAULT_VERSION  # noqa: E402
 from evaluacion.generation.files import read_jsonl  # noqa: E402
-from evaluacion.metrics import SCORES  # noqa: E402
+from evaluacion.metrics import SCORES, bootstrap_ci  # noqa: E402
 from evaluacion.topk_sweep import pick_k  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -77,6 +77,12 @@ def find_sweeps(results: Path, system: str, dataset_sha: str) -> list[Path]:
     return [d for d in sweeps if judges_of(read_config(d)) == panel]
 
 
+def is_full_run(config: dict, system: str, dataset_sha: str) -> bool:
+    """Si la corrida es de evaluar.py sobre toda la partición prueba del dataset (no en modo fracción)."""
+    return (config.get('system') == system and config.get('dataset_sha256') == dataset_sha
+            and config.get('partition') == 'prueba' and config.get('fraction', 1.0) == 1.0)
+
+
 def find_compare(results: Path, system: str, dataset_sha: str) -> list[Path]:
     """Las dos corridas más recientes de evaluar.py del sistema en prueba con k distintos y el mismo panel
     de jueces que la más reciente, ordenadas por k."""
@@ -85,7 +91,7 @@ def find_compare(results: Path, system: str, dataset_sha: str) -> list[Path]:
         if not (d / 'answers.jsonl').exists():
             continue
         c = read_config(d)
-        if c.get('system') != system or c.get('dataset_sha256') != dataset_sha or c.get('partition') != 'prueba':
+        if not is_full_run(c, system, dataset_sha):
             continue
         panel = panel or judges_of(c)
         if judges_of(c) == panel:
@@ -184,10 +190,9 @@ def load_run(run_dir: Path) -> pd.DataFrame:
 
 
 def find_latest_run(results: Path, system: str, dataset_sha: str) -> Path | None:
-    """La corrida de evaluar.py más reciente del sistema en prueba sobre el dataset."""
-    runs = [d for d in sorted(results.iterdir()) if (d / 'answers.jsonl').exists()
-            and read_config(d).get('system') == system and read_config(d).get('dataset_sha256') == dataset_sha
-            and read_config(d).get('partition') == 'prueba']
+    """La corrida de evaluar.py más reciente del sistema en toda la partición prueba del dataset."""
+    runs = [d for d in sorted(results.iterdir())
+            if (d / 'answers.jsonl').exists() and is_full_run(read_config(d), system, dataset_sha)]
     return runs[-1] if runs else None
 
 
@@ -359,13 +364,6 @@ def plot_threshold(run: Path, out: Path):
         ax2.set_visible(False)
     fig.savefig(out / 'threshold.png')
     plt.close(fig)
-
-
-def bootstrap_ci(d: np.ndarray, n: int = 5000, seed: int = 0) -> tuple[float, float]:
-    """Intervalo percentil al 95% de la media, remuestreando preguntas con reposición."""
-    rng = np.random.default_rng(seed)
-    means = rng.choice(d, (n, len(d))).mean(axis=1)
-    return float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))
 
 
 def plot_paired_difference(runs: list[Path], out: Path):

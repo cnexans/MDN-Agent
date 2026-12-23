@@ -349,3 +349,127 @@ def test_threshold_sweep_end_to_end(chroma, tmp_path, monkeypatch):
     assert (run / 'answers_t0.9.jsonl').exists() and config['criterion'] == 'correctness'
     assert config['best_threshold'] == 0.0            # el juez falso no cambia: gana el umbral más bajo
     assert '**Umbral elegido: 0**' in (run / 'report.md').read_text()
+
+
+# --- modo fracción ---------------------------------------------------------
+
+def questions_in_groups():
+    """3 tipos; cada grupo con una pregunta en 3 idiomas."""
+    return [{'id': f'{t}-{g}-{lang}', 'tipo': t, 'grupo': f'{t}-{g}'}
+            for t, n in [('single_chunk', 8), ('multi_chunk', 4), ('fuera_de_dominio', 1)]
+            for g in range(n) for lang in ('en', 'es', 'pt')]
+
+
+def test_sample_fraction_takes_whole_groups_of_each_type():
+    questions = questions_in_groups()
+    sample = evaluar.sample_fraction(questions, 0.5)
+    groups = {q['grupo'] for q in sample}
+    assert sum(g.startswith('single') for g in groups) == 4 and sum(g.startswith('multi') for g in groups) == 2
+    assert sum(g.startswith('fuera') for g in groups) == 1                       # al menos un grupo por tipo
+    assert len(sample) == 3 * len(groups)                                        # con todas sus traducciones
+    assert sample == evaluar.sample_fraction(questions, 0.5)                     # siempre las mismas
+    small = evaluar.sample_fraction(questions, 0.25)
+    assert {q['id'] for q in small} < {q['id'] for q in sample}                  # la chica es parte de la grande
+    assert evaluar.sample_fraction(questions, 0.5, seed=1) != sample
+
+
+def test_compare_with_baseline_is_paired_on_common_questions(tmp_path):
+    from evaluacion.generation.files import write_jsonl
+    write_jsonl(tmp_path / 'answers.jsonl', [
+        {'id': 'a', 'verdict': 'partial', 'recall': 0.5},
+        {'id': 'b', 'verdict': 'incorrect', 'recall': 0.0},
+        {'id': 'c', 'verdict': 'correct'},
+        {'id': 'x', 'verdict': 'correct', 'recall': 1.0},                         # no está en la corrida nueva
+    ])
+    results = pd.DataFrame([
+        {'id': 'a', 'tipo': 'single_chunk', 'grupo': 'g1', 'verdict': 'correct', 'recall': 1.0},
+        {'id': 'b', 'tipo': 'single_chunk', 'grupo': 'g2', 'verdict': 'correct', 'recall': 1.0},
+        {'id': 'c', 'tipo': 'fuera_de_dominio', 'grupo': 'g3', 'verdict': 'correct'},
+    ])
+    out = evaluar.compare_with_baseline(results, tmp_path)
+    assert out.loc['todas', 'n'] == 3 and out.loc['todas', 'diff'] == 0.5
+    assert out.loc['single_chunk', 'baseline_correctness'] == 0.25 and out.loc['single_chunk', 'diff'] == 0.75
+    assert out.loc['single_chunk', 'baseline_recall'] == 0.25 and out.loc['single_chunk', 'recall'] == 1.0
+    assert out.loc['fuera_de_dominio', 'ci_low'] == out.loc['fuera_de_dominio', 'ci_high'] == 0
+    with pytest.raises(SystemExit):
+        evaluar.compare_with_baseline(results.assign(id=['p', 'q', 'r']), tmp_path)
+
+
+def test_bootstrap_ci_resamples_whole_groups():
+    from evaluacion.metrics import bootstrap_ci
+    values = [1.0, 1.0, 1.0, 0.0]
+    assert bootstrap_ci(values, ['g', 'g', 'g', 'h'])[0] == 0.0            # a veces sale solo el grupo h
+    assert bootstrap_ci([0.5] * 4, list('abcd')) == (0.5, 0.5)
+
+
+# --- v2: reescritura de la query ------------------------------------------
+
+class FakeRewriter(ChatModel):
+    """Reescribe a lo que se le indique (o falla con ValueError, como un rechazo del modelo)."""
+    name = 'rewriter'
+
+    def __init__(self, queries):
+        self.queries, self.calls = queries, []
+
+    def generate(self, system, user, schema):
+        self.calls.append(user)
+        self._set_last_usage({'input': 10, 'cached': 0, 'output': 2, 'reasoning': 0})
+        if self.queries is None:
+            raise ValueError('rechazo')
+        return schema(queries=self.queries)
+
+
+def rewriting_rag(chroma, queries, prompt='rewrite', k=1, min_score=None):
+    from backend.rag.v2_query_rewriting import QueryRewritingRAG
+    retriever = DenseRetriever(AxisEmbeddings(), str(chroma), 'mdn_v0_headings_axis-model', k)
+    return QueryRewritingRAG(retriever, EchoLLM(), FakeRewriter(queries), prompt, k, min_score)
+
+
+def test_query_rewriting_searches_with_the_rewrite_and_answers_the_question(chroma):
+    rag = rewriting_rag(chroma, ['how does a promise work'])
+    answer = rag.answer('¿cómo funciona una promesa?')
+    assert [c.chunk_id for c in answer.chunks] == ['guide/promises#001']        # buscó con la reescritura
+    assert answer.prompt.startswith('Question: ¿cómo funciona una promesa?')    # responde la original
+    assert answer.queries == ['how does a promise work'] and answer.rewrite_usage['input'] == 10
+    assert rag.describe()['rewrite_prompt'] == 'rewrite'
+
+
+def test_query_rewriting_sees_history_and_merges_queries(chroma):
+    rag = rewriting_rag(chroma, ['promise', 'class'], prompt='multi_query', k=3)
+    history = [{'role': 'user', 'content': 'hablemos de closures'}, {'role': 'assistant', 'content': 'dale'}]
+    answer = rag.answer('closure?', history=history)
+    assert 'user: hablemos de closures' in rag.rewriter.calls[0] and rag.rewriter.calls[0].endswith('Message: closure?')
+    assert answer.queries == ['closure?', 'promise', 'class']                    # multi_query suma la original
+    # cada chunk con su mejor similitud: los tres quedan arriba (cada uno es el mejor de una query), sin repetir
+    assert sorted(c.chunk_id for c in answer.chunks) == ['guide/classes#001', 'guide/closures#001', 'guide/promises#001']
+    assert all(c.score > 0.99 for c in answer.chunks)
+    assert [c.score for c in answer.chunks] == sorted((c.score for c in answer.chunks), reverse=True)
+
+
+def test_query_rewriting_falls_back_to_the_question(chroma):
+    rag = rewriting_rag(chroma, None)
+    assert rag.answer('closure?').queries == ['closure?']
+    with pytest.raises(ValueError, match='inválido'):
+        rewriting_rag(chroma, [], prompt='otro')
+
+
+def test_api_and_evaluar_record_the_rewrite(chroma, tmp_path, monkeypatch):
+    dataset = [{'id': f'c-{i}', 'tipo': 'single_chunk', 'particion': 'prueba', 'grupo': f'g{i}', 'pregunta': 'promesa?',
+                'respuesta_esperada': 'r', 'chunk_ids': ['guide/promises#001']} for i in range(4)]
+    (tmp_path / 'dataset.json').write_text(json.dumps(dataset))
+    (tmp_path / 'base').mkdir()
+    (tmp_path / 'base' / 'config.json').write_text(json.dumps({'judges': ['openai:gpt-6.1-terra']}))
+    from evaluacion.generation.files import write_jsonl
+    write_jsonl(tmp_path / 'base' / 'answers.jsonl',
+                [{'id': q['id'], 'verdict': 'correct', 'recall': 0.0} for q in dataset])
+    serve(monkeypatch, lambda: rewriting_rag(chroma, ['promise']))
+    evaluar.main(['--system', 'v0_naive', '--dataset', str(tmp_path / 'dataset.json'), '--results', str(tmp_path / 'r'),
+                  '--fraction', '0.5', '--baseline', str(tmp_path / 'base')])
+    (run,) = (tmp_path / 'r').iterdir()
+    rows = [json.loads(line) for line in (run / 'answers.jsonl').read_text().splitlines()]
+    assert len(rows) == 2 and rows[0]['queries'] == ['promise'] and rows[0]['recall'] == 1.0
+    config = json.loads((run / 'config.json').read_text())
+    assert config['fraction'] == 0.5 and config['usage']['rewrite']['input'] == 20 and config['tokens']['rewrite'] == 24
+    assert config['rewrite_prompt'] == 'rewrite'
+    vs = {r['tipo']: r for r in json.loads((run / 'summary.json').read_text())['vs_baseline']}
+    assert vs['todas']['n'] == 2 and vs['todas']['baseline_recall'] == 0.0 and vs['todas']['recall'] == 1.0

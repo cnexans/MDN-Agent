@@ -147,6 +147,8 @@ def create_app(rag_factories: dict[str, Callable] | None = None, default_version
                 'usage': answer.usage,
                 'latency_ms': latency_ms,
             }
+            if hasattr(answer, 'queries'):   # versiones con reescritura: con qué se buscó y sus tokens
+                state['rewrite'] = {'queries': answer.queries, 'usage': answer.rewrite_usage}
         return PredictResponse(response=answer.text, trace_id=trace_id, state=state)
 
     def health():

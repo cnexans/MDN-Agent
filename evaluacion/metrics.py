@@ -1,6 +1,7 @@
 """Métricas de recuperación por pregunta y agregación de resultados."""
 import math
 
+import numpy as np
 import pandas as pd
 
 # veredicto del juez -> puntaje de correctness
@@ -81,3 +82,28 @@ def summarize(results: pd.DataFrame, by: list[str]) -> pd.DataFrame:
     out = df.groupby(by)[cols].mean()
     out.insert(0, 'n', df.groupby(by).size())
     return out.round(3)
+
+
+def bootstrap_ci(values, groups=None, n: int = 5000, seed: int = 0) -> tuple[float, float]:
+    """Intervalo percentil al 95% de la media, remuestreando con reposición.
+
+    Args:
+        values: un valor por pregunta (por ejemplo, la diferencia de puntaje entre dos corridas).
+        groups: grupo de cada pregunta. Si se da, se remuestrean grupos enteros: una pregunta, sus
+            traducciones y sus variantes no son independientes. Si es None, se remuestrean preguntas.
+        n: cantidad de remuestreos.
+        seed: semilla.
+
+    Returns:
+        (límite inferior, límite superior).
+    """
+    rng = np.random.default_rng(seed)
+    values = np.asarray(values, dtype=float)
+    if groups is None:
+        means = rng.choice(values, (n, len(values))).mean(axis=1)
+    else:
+        codes, _ = pd.factorize(pd.Series(list(groups)))
+        sums, counts = np.bincount(codes, weights=values), np.bincount(codes)
+        picks = rng.integers(0, len(sums), (n, len(sums)))
+        means = sums[picks].sum(axis=1) / counts[picks].sum(axis=1)
+    return float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))

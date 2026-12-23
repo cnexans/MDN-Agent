@@ -6,16 +6,23 @@
     python -m evaluacion.generation.main --types typos       # solo rehace las variantes con errores (sin LLM)
     python -m evaluacion.generation.main --types informal    # solo rehace las variantes informales en español
     python -m evaluacion.generation.main --types title --n-title 15
+    python -m evaluacion.generation.main --types plain --n-plain 20   # suma preguntas sin términos técnicos
+    python -m evaluacion.generation.main --types manual      # solo rearma el dataset con las preguntas manuales
 
 Tipos (--types):
     single        preguntas que se responden con un chunk (single_chunk)
     multi         preguntas que necesitan dos chunks relacionados (multi_chunk)
     title         preguntas escritas viendo solo el título del documento; los chunks que las responden
                   los marca otra llamada al LLM (single_chunk o multi_chunk, con 'origen': 'titulo')
+    plain         preguntas que se responden con un chunk pero no usan términos técnicos ni nombres de la API
+                  (single_chunk con 'origen': 'sin_terminos'); no tienen variantes
     distractors   preguntas fuera_de_dominio: otros lenguajes, web sin JavaScript, saludos, offtopic
     informal      variantes en español informal de chat (xq, q, tb...) de las preguntas base en español
     typos         variantes con errores ortográficos de las preguntas base
                   (informal y typos se rehacen solas cuando se regenera alguno de los tipos base)
+    manual        no genera nada: rearma el dataset para sumar lo escrito a mano en --manual
+                  (evaluacion/manual_questions.jsonl; ver evaluacion/generation/manual.py). Las preguntas
+                  manuales entran siempre al dataset, con cualquier --types, y no tienen variantes.
 
 Cada pregunta se genera en inglés, español y portugués (--languages), con la respuesta esperada en el
 idioma de la pregunta. Las versiones de una misma pregunta comparten 'grupo' y partición.
@@ -35,6 +42,8 @@ from backend.rag.ingestion.dataset import read_chunks_csv
 from evaluacion.generation.distractors import CATEGORIES, generate_distractors
 from evaluacion.generation.files import merge, read_jsonl, write_jsonl
 from evaluacion.generation.informal import informal_variants
+from evaluacion.generation.manual import load_manual
+from evaluacion.generation.plain_questions import generate_plain
 from evaluacion.generation.questions import LANGUAGES, candidate_pairs, eligible, generate_multi, generate_single
 from evaluacion.generation.title_questions import document_order, generate_from_titles
 from evaluacion.generation.typos import typo_variants
@@ -53,13 +62,14 @@ FILES = {
     'single': 'single_chunk.jsonl',
     'multi': 'multi_chunk.jsonl',
     'title': 'title_questions.jsonl',
+    'plain': 'plain_questions.jsonl',
     'distractors': 'distractors.jsonl',
     'informal': 'informal.jsonl',
     'typos': 'typos.jsonl',
 }
 BASE_TYPES = ['single', 'multi', 'title', 'distractors']  # los que se usan para hacer variantes
 VARIANT_TYPES = {'informal', 'typos'}
-LLM_TYPES = {'single', 'multi', 'title', 'distractors', 'informal'}
+LLM_TYPES = {'single', 'multi', 'title', 'plain', 'distractors', 'informal'}
 
 
 def parse_args(argv=None):
@@ -72,12 +82,13 @@ def parse_args(argv=None):
         Las opciones leídas.
     """
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--types', nargs='+', choices=list(FILES), default=list(FILES))
+    p.add_argument('--types', nargs='+', choices=[*FILES, 'manual'], default=list(FILES))
     p.add_argument('--languages', nargs='+', choices=list(LANGUAGES), default=list(LANGUAGES),
                    help='idiomas de las preguntas; la respuesta esperada va en el idioma de la pregunta')
     p.add_argument('--n-single', type=int, default=20, help='preguntas por idioma (mínimo del TP: 20)')
     p.add_argument('--n-multi', type=int, default=10, help='preguntas por idioma (mínimo del TP: 10)')
     p.add_argument('--n-title', type=int, default=10, help='preguntas por idioma viendo solo el título (una por documento)')
+    p.add_argument('--n-plain', type=int, default=20, help='preguntas por idioma sin términos técnicos (una por chunk)')
     p.add_argument('--title-max-chunks', type=int, default=4, help='descarta preguntas de título que necesitan más chunks')
     p.add_argument('--n-distractors', type=int, default=5, help='preguntas por categoría y por idioma')
     p.add_argument('--categories', nargs='+', choices=list(CATEGORIES), default=list(CATEGORIES),
@@ -90,7 +101,7 @@ def parse_args(argv=None):
     p.add_argument('--max-tokens', type=int, default=2000, help='chunks más largos no se usan')
     p.add_argument('--csv', default=str(csv_path(DEFAULT_CHUNKER)), help='CSV de chunks (por defecto, el del chunking por defecto)')
     p.add_argument('--generated', default='evaluacion/generated', help='carpeta de los JSONL generados')
-    p.add_argument('--fixed', default='evaluacion/fixed.json', help='preguntas escritas a mano')
+    p.add_argument('--manual', default='evaluacion/manual_questions.jsonl', help='preguntas escritas a mano')
     p.add_argument('--dataset', default='evaluacion/dataset.json')
     p.add_argument('--llm', choices=list(LLMS), default='openai')
     p.add_argument('--dry-run', action='store_true', help='no llama al LLM ni escribe archivos')
@@ -127,6 +138,9 @@ def dry_run(args, chunks, pool):
     if 'title' in args.types:
         docs = document_order(chunks, args.seed)['title'].head(args.n_title)
         logger.info('(dry run) title: preguntas a partir de los títulos, como mínimo: %s', docs.tolist())
+    if 'plain' in args.types:
+        sample = pool.sample(frac=1, random_state=args.seed + 1).head(args.n_plain)
+        logger.info('(dry run) sin términos técnicos usaría, como mínimo, estos chunks: %s', sample['id'].tolist())
     if 'distractors' in args.types:
         logger.info('(dry run) distractoras: %d por categoría e idioma en %s', args.n_distractors, args.categories)
     if 'typos' in args.types:
@@ -151,6 +165,8 @@ def main(argv=None):
     logger.info('%d chunks, %d aptos (%d a %d tokens)', len(chunks), len(pool), args.min_tokens, args.max_tokens)
 
     logger.info('idiomas: %s', args.languages)
+    manual = load_manual(args.manual, chunks, args.calibration_share)   # se valida antes de gastar en el LLM
+    logger.info('%d preguntas manuales en %s', len(manual), args.manual)
     if args.dry_run:
         dry_run(args, chunks, pool)
         return
@@ -164,6 +180,7 @@ def main(argv=None):
         'multi': lambda: generate_multi(pool, llm, args.n_multi, args.seed, args.calibration_share, args.languages),
         'title': lambda: generate_from_titles(chunks, llm, args.n_title, args.seed, args.calibration_share, args.languages,
                                                args.title_max_chunks),
+        'plain': lambda: generate_plain(pool, llm, args.n_plain, args.seed, args.calibration_share, args.languages),
         'distractors': lambda: generate_distractors(llm, args.n_distractors, args.categories, args.calibration_share,
                                                     args.languages),
         'informal': lambda: informal_variants(base_questions(args.generated), llm),
@@ -174,7 +191,7 @@ def main(argv=None):
         n = write_jsonl(path, generators[kind]())
         logger.info('%d preguntas (%s) escritas en %s', n, kind, path)
 
-    counts = merge(args.generated, args.fixed, args.dataset)
+    counts = merge(args.generated, args.dataset, manual)
     logger.info('dataset escrito en %s: %s', args.dataset, counts)
     if llm is not None:
         logger.info('LLM %s: %d tokens según la API, %.1f s', llm.name, llm.tokens_used, time.perf_counter() - started)

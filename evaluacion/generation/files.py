@@ -37,13 +37,13 @@ def read_jsonl(path) -> list[dict]:
         return [json.loads(line) for line in f if line.strip()]
 
 
-def merge(generated_dir, fixed_path, dataset_path) -> dict:
-    """Arma dataset.json con las preguntas generadas (*.jsonl) y las fijas.
+def merge(generated_dir, dataset_path, manual=()) -> dict:
+    """Arma dataset.json con las preguntas generadas (*.jsonl) y las manuales.
 
     Args:
         generated_dir: carpeta con los JSONL generados.
-        fixed_path: JSON con una lista de preguntas escritas a mano. Si no existe, se ignora.
         dataset_path: archivo de salida.
+        manual: preguntas escritas a mano, ya validadas (ver manual.load_manual).
 
     Returns:
         Cantidad de preguntas por tipo.
@@ -54,8 +54,7 @@ def merge(generated_dir, fixed_path, dataset_path) -> dict:
     rows = []
     for path in sorted(Path(generated_dir).glob('*.jsonl')):
         rows += read_jsonl(path)
-    if Path(fixed_path).exists():
-        rows += json.loads(Path(fixed_path).read_text(encoding='utf-8'))
+    rows += list(manual)
 
     repeated = [qid for qid, n in Counter(r['id'] for r in rows).items() if n > 1]
     if repeated:
