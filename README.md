@@ -8,11 +8,39 @@ Asistente sobre la documentación de MDN Web Docs con RAG: el corpus (por defect
 make install
 ```
 
-Crea `.venv` e instala `requirements.txt`. La ingesta usa la API de OpenAI: definí la clave en un archivo `.env` en la raíz. Si la variable ya está definida en el entorno (por ejemplo, `OPENAI_API_KEY` en el perfil del shell), gana la del entorno y el `.env` no la pisa:
+Crea `.venv` e instala `requirements.txt`. Después, copiá `.env.example` a `.env` y completá solo las claves (`OPENAI_API_KEY`, `API_KEYS`, `FRONTEND_API_KEY` y, opcional, `EVAL_API_KEY`):
 
+```bash
+cp .env.example .env
 ```
-OPENAI_API_KEY=...
-```
+
+`.env.example` define con sus valores reales toda la configuración evaluada, salvo las credenciales (ver [Configuración](#configuración)). Si una variable ya está definida en el entorno (por ejemplo, `OPENAI_API_KEY` en el perfil del shell), gana la del entorno y el `.env` no la pisa.
+
+## Configuración
+
+Toda la configuración sale de variables de entorno y se valida al arrancar con `backend/config.py` (*fail fast*): si falta o es inválida alguna, la API (y la ingesta y los scripts de evaluación) no arranca, con un único error que lista cada variable y su problema (sin mostrar los valores de las claves). La API exige además `OPENAI_API_KEY` y `API_KEYS`. Ninguna variable de configuración tiene un valor por defecto en el código: los valores están en `.env.example`.
+
+| Variable | Valor en `.env.example` | Qué es |
+|---|---|---|
+| `OPENAI_API_KEY`, `API_KEYS`, `FRONTEND_API_KEY`, `EVAL_API_KEY` | (vacías) | Credenciales: la del proveedor y las de los clientes de la API |
+| `API_URL`, `FRONTEND_USER` | `http://localhost:8000`, `dev` | URL de la API y usuario precargado del frontend |
+| `RAG_VERSION` | `v3d_sanitize_luna` | Versión que atienden las rutas de la raíz de la API |
+| `CORPUS_DIR`, `CHROMA_DIR`, `TICKETS_DB`, `EVAL_DATASET` | `files/en-us/web/javascript/guide`, `data/chroma`, `data/tickets.db`, `evaluacion/dataset.json` | Rutas: corpus, índice, tickets e hilos, dataset de evaluación |
+| `EMBEDDING_MODEL`, `EMBEDDING_DIMENSION` | `openai:text-embedding-3-small`, `1536` | Modelo de embeddings y dimensión de sus vectores; el índice queda atado a ellos (`/ready`) |
+| `CHUNKER` | `v0_headings` | Chunking: un chunk por sección `h2`/`h3`, sin tamaño ni solapamiento fijos |
+| `GENERATION_MODEL`, `REWRITE_MODEL`, `ROUTER_MODEL`, `TOOLS_MODEL` | `openai:gpt-6-luna` | Modelos de `v3d` como `proveedor:modelo` (las herramientas, solo `openai`) |
+| `LLM_TEMPERATURE` | `0` | Temperatura que se pide a esos modelos (`gpt-6-luna` no la acepta y usa la suya, 1) |
+| `LLM_MAX_OUTPUT_TOKENS` | `none` | Tope de tokens de salida: `none` no manda el parámetro (el del modelo, como se evaluó) |
+| `TOP_K`, `MIN_SCORE` | `20`, `0.3` | Chunks recuperados y umbral de evidencia (similitud coseno mínima) |
+| `REWRITE_PROMPT` | `rewrite` | Prompt de reescritura de la query |
+| `MAX_TOOL_STEPS` | `4` | Máximo de vueltas del loop de herramientas |
+| `SANITIZE_ALLOWED_DOMAINS` | `developer.mozilla.org` | Dominios que deja pasar el saneamiento de la salida |
+| `QUESTION_GENERATION_MODEL`, `QUESTION_SEED` | `openai:gpt-6-luna`, `42` | Modelo y semilla de la generación de preguntas (`make generate-eval`) |
+| `JUDGE_MODELS`, `EVAL_SEED` | `openai:gpt-6.1-terra openai:gpt-6.1-sol`, `0` | Panel de jueces y semilla del modo fracción de `evaluar.py` |
+
+La configuración de modelos, RAG y agente es la de la versión actual, `v3d_sanitize_luna`. Las versiones anteriores mantienen la configuración con la que se evaluaron, fija en su función de `backend/rag/versions.py`. Los flags de los scripts siguen funcionando y pisan estos valores.
+
+Lo que genera la ingesta está versionado en el repo: los chunks (`data/chunks/v0_headings/chunks.csv`) y el índice de Chroma con sus embeddings (`data/chroma`, 547 chunks con `text-embedding-3-small`). El agente arranca desde un clon sin volver a ingestar: alcanza con completar las claves del `.env` y correr `./start.sh`. Chroma escribe en `chroma.sqlite3` cada vez que abre el índice, aunque solo consulte, así que la API, la evaluación y los barridos leen una copia de trabajo temporal (`backend/rag/retrieval/index.py`). Solo la ingesta escribe en `data/chroma`; si se reingesta, el índice nuevo se versiona.
 
 ## Uso
 
@@ -28,9 +56,11 @@ Los comandos se corren desde la raíz del repo.
 | `make dev-ui` | UI de desarrollo en Streamlit (`:8502`): respuesta, chunks recuperados y prompt |
 | `make corpus-ui` | Explorador del corpus de MDN (`:8503`): documentos y los chunks que genera cada versión del chunking |
 | `make eval-ui` | Explorador del dataset de evaluación (`:8504`): filtros, chunks esperados y variantes de cada pregunta |
+| `make label-ui` | Etiquetado manual de respuestas (`:8505`): una muestra de una corrida, estratificada por tipo, con veredicto y comentario en `resultados/<corrida>/human_labels.jsonl`, sin mostrar los veredictos de los jueces |
 | `make start` | Levanta la API (`:8000`) y el frontend (`:8501`): el chat, que guarda cada conversación como hilo, y la página de tickets; necesita `API_KEYS` y `FRONTEND_API_KEY` en `.env` (ver `.env.example`) |
-| `make api` | Solo la API: `POST /predict`, `GET /health`, tickets e hilos, docs en `/docs` (ver [Versiones del RAG](#versiones-del-rag) y [Tickets e hilos](#tickets-e-hilos)) |
+| `make api` | Solo la API: `POST /predict`, `GET /health`, `GET /ready`, tickets e hilos, docs en `/docs` (ver [Versiones del RAG](#versiones-del-rag) y [Tickets e hilos](#tickets-e-hilos)) |
 | `make test` | Corre los tests unitarios |
+| `python -m backend.db.requests_report` | Resumen del registro de pedidos de la API: latencia p50/p95 total y por etapa, costo por pedido y pedidos por ruta (ver [Observabilidad](#observabilidad)) |
 
 Las opciones del pipeline se pasan con `ARGS`:
 
@@ -67,6 +97,7 @@ La API expone cada versión con su prefijo y, en la raíz, la versión elegida c
 | Ruta | Versión |
 |---|---|
 | `POST /predict`, `GET /health` | la de `RAG_VERSION` |
+| `GET /ready` | readiness: `200` si el índice corresponde al modelo de embeddings configurado; `503` con el motivo si la colección no existe, está vacía, se ingestó con otro modelo o sus vectores no tienen `EMBEDDING_DIMENSION`. `/health` es solo liveness |
 | `POST /v0/predict`, `GET /v0/health` | `v0_naive` |
 | `POST /v1/predict`, `GET /v1/health` | `v1_naive_luna` |
 | `POST /v2a/predict`, `GET /v2a/health` | `v2a_rewrite_luna` |
@@ -95,7 +126,7 @@ Las tres herramientas de la consigna están en `backend/agent/tools.py`, con sus
 | `consultar_estado_ticket(ticket_id)` | Solo lectura; un ticket ajeno responde igual que uno inexistente |
 | `escalar_ticket(ticket_id, motivo)` | Pasa a `escalado` un ticket propio en estado `abierto`, re-validando el estado al ejecutar. Uno ya escalado no cambia y devuelve el mismo resultado; uno resuelto se rechaza |
 
-El usuario, el hilo y el `trace_id` los pone el código a partir del pedido, nunca un argumento de la herramienta. Un error (argumentos inválidos, ticket ajeno o inexistente, ticket resuelto) vuelve como resultado, y cada invocación queda en el log con la herramienta, los argumentos validados, el resultado y el `trace_id`.
+El usuario, el hilo y el `trace_id` los pone el código a partir del pedido, nunca un argumento de la herramienta. Un error (argumentos inválidos, ticket ajeno o inexistente, ticket resuelto) vuelve como resultado, y cada invocación queda en el log como un span (ver [Observabilidad](#observabilidad)) con la herramienta, los argumentos validados, el resultado o el código de error, la duración y el `trace_id`. En la base, el ticket guarda el `trace_id` del pedido que lo creó, y el hilo, las herramientas invocadas en el estado de cada respuesta.
 
 `v3_agent_luna` las invoca: `crear_ticket` lo llama el grafo cuando la documentación no alcanza, y `consultar_estado_ticket` y `escalar_ticket` las pide el modelo por function calling (ver [Agente con LangGraph](#agente-con-langgraph-v3_agent_luna)). Para probarlas sin el agente, la API las expone en estas rutas (todas con `X-API-Key`, y solo sobre los tickets e hilos del `user` del pedido):
 
@@ -110,6 +141,30 @@ El usuario, el hilo y el `trace_id` los pone el código a partir del pedido, nun
 | `POST /tickets/{id}/escalate` | `escalar_ticket` (`user`, `motivo`; 404 si es ajeno o no existe, 409 si está resuelto) |
 
 `POST /predict` acepta además un `thread_id` opcional: si viene, la pregunta y la respuesta se guardan en ese hilo, que tiene que ser del usuario. El chat lo manda siempre; `evaluar.py` no, así que la evaluación no guarda hilos (sus conversaciones viven en el dataset). Sí abre y prepara tickets, siempre con su propio usuario (ver [Evaluación](#evaluación)). El frontend tiene dos páginas: **Chat**, que reabre las conversaciones anteriores desde la barra lateral, y **Tickets**, con los tickets del usuario, su contexto recuperado y la conversación desde la que se abrieron. Las fechas de la base están en UTC.
+
+## Observabilidad
+
+**Logs estructurados.** La API escribe sus logs en JSON por la salida estándar, un evento por línea (`ts` en UTC, `level`, `logger`, `message`), y todos los eventos de un pedido llevan su `trace_id`, el mismo que devuelve la respuesta (también en las rutas de tickets). Los scripts (`make rag`, `make eval`, los barridos) siguen con el formato de texto con colores por stderr. `LOG_FORMAT` (`json` o `text`) elige el formato en cualquiera de los dos. Los logs no llevan credenciales ni system prompts: los spans no guardan los mensajes al modelo, y lo que parece una clave (`sk-…`) se tapa.
+
+**Spans** (`backend/observability.py`): cada uno es un evento del log (`"event": "span"`) que se emite al terminar, con `name`, `kind`, `span_id`, `parent_span_id` (anidan), `duration_ms`, `status` (`ok` o `error`, con `error.type`) y `attributes`. No hay un exportador de OpenTelemetry: los eventos usan sus nombres de atributos.
+
+| `kind` | Cuándo | Atributos |
+|---|---|---|
+| `stage` | Cada nodo del grafo de `v3` (`classify`, `retrieve`, `generate`, `open_ticket`, `reject`, `tools`) y cada paso de las versiones sin agente (`rewrite`, `retrieve`, `generate`) | `graph.node`, y la ruta, los chunks, `covered` o el ticket según el nodo |
+| `model` | Cada llamada al modelo de chat (`generate`, `complete`, `call_tools`; OpenAI y Bedrock) y cada embedding de la búsqueda | `gen_ai.provider.name`, `gen_ai.operation.name` (`chat` o `embeddings`), `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.response.finish_reasons` (según la API) y `cost_usd` |
+| `tool` | Cada herramienta ejecutada | `gen_ai.tool.name`, los argumentos validados, el resultado y `error.code` si falló |
+| `request` | El último evento de cada `POST /predict` (`predict`) | versión, cliente, usuario, ruta, chunks, latencia total y por etapa (`stage_ms`), tokens por paso (`usage`), tokens totales y `cost_usd` |
+
+Fuera de un pedido (por ejemplo, los jueces de `evaluar.py`), los spans van en `DEBUG` y no se ven.
+
+**Costo por pedido.** Tokens según la API × las tarifas de [Costos](#costos), que están en `backend/llm/pricing.py`: los de razonamiento ya vienen en la salida, y la entrada en caché se cobra a la tarifa completa (es una cota superior). Un modelo sin tarifa (por ejemplo, los de Bedrock) deja el costo del pedido en `null`, sin inventar un precio. Con `debug: true`, `state.cost_usd` y `state.stage_ms` traen el costo y la latencia por etapa.
+
+**Registro de pedidos.** Cada `POST /predict` (también los de la evaluación) queda en la tabla `requests` de `tickets.db`, con `trace_id`, `created_at` (UTC), `client`, `user`, `version`, `thread_id`, `route`, `status` (`ok` o `error`) y `error` (el tipo), `latency_ms`, `stage_ms` (JSON: etapa → ms), `usage` (JSON: tokens por paso, como `state.usage` y `state.agent.usage`, más `embeddings`), `input_tokens`, `output_tokens` y `cost_usd`. No guarda la pregunta ni la respuesta. El resumen, por versión (latencia, costo y tokens de los pedidos sin error):
+
+```bash
+python -m backend.db.requests_report                                  # todos los pedidos de TICKETS_DB
+python -m backend.db.requests_report --version v3d_sanitize_luna --client evaluar --since 2026-12-29
+```
 
 ## Versiones del chunking
 
@@ -136,7 +191,7 @@ make corpus-ui                          # ver los documentos y sus chunks con ca
 - **Los barridos son situacionales:** `make sweep` y `make threshold-sweep` arman la versión dentro del proceso, porque varían k y umbral. Solo se repiten si cambia el modelo de una versión.
 - **Modo fracción** (`--fraction 0.25`): para estimar si un cambio (otro modelo, otro prompt, otra versión) mejora sin pagar el eval completo. Evalúa esa fracción de los grupos de cada tipo; un grupo es una pregunta con sus traducciones y variantes, que no son independientes. Los grupos se eligen por hash con `--seed`, sin mirar la versión: dos versiones evaluadas con la misma fracción responden las mismas preguntas, y una fracción chica es parte de una grande. Con `--baseline <corrida>`, el resumen (`vs_baseline` en `summary.json`) compara la `correctness` y el recall contra los de otra corrida en las mismas preguntas, con la diferencia pareada y un IC bootstrap al 95% que remuestrea grupos. Con pocas preguntas el IC es ancho: sirve para descartar o priorizar cambios, y el número que se informa es el de la corrida completa.
 
-- **Panel de jueces** (`--judges`): uno o más modelos comparan cada respuesta con la esperada. Los modelos se dan como `proveedor:modelo` y se crean con el adaptador `create_chat` de `backend/llm/chat.py`; hoy hay dos proveedores, `openai` (por ejemplo `openai:gpt-6.1-terra`, el juez por defecto) y `bedrock` (Claude, Nova, Llama… por ejemplo `bedrock:global.anthropic.claude-sonnet-4-6`, con `AWS_BEARER_TOKEN_BEDROCK` en `.env`). El veredicto de la pregunta es la mediana de los puntajes de los jueces (correct=1, partial=0,5, incorrect=0); si dos jueces no coinciden, gana el más severo. El resumen muestra la `correctness` según cada juez (`judge:<modelo>`) y el acuerdo entre ellos (`judge_agreement`).
+- **Panel de jueces** (`--judges`): uno o más modelos comparan cada respuesta con la esperada. Los modelos se dan como `proveedor:modelo` y se crean con el adaptador `create_chat` de `backend/llm/chat.py`; hoy hay dos proveedores, `openai` (por ejemplo `openai:gpt-6.1-terra`) y `bedrock` (Claude, Nova, Llama… por ejemplo `bedrock:global.anthropic.claude-sonnet-4-6`, con `AWS_BEARER_TOKEN_BEDROCK` en `.env`). El panel por defecto es `JUDGE_MODELS` (`openai:gpt-6.1-terra openai:gpt-6.1-sol`). El veredicto de la pregunta es la mediana de los puntajes de los jueces (correct=1, partial=0,5, incorrect=0); si dos jueces no coinciden, gana el más severo. El resumen muestra la `correctness` según cada juez (`judge:<modelo>`) y el acuerdo entre ellos (`judge_agreement`).
 - **RAGAS** (`--ragas openai:gpt-6.1-terra`): suma `ragas_faithfulness` (si la respuesta se apoya en los chunks) para todas las preguntas, y `ragas_answer_relevancy`, `ragas_context_precision` y `ragas_context_recall` para las que tienen chunks esperados. Ver `evaluacion/ragas_metrics.py`. Por ahora, RAGAS solo funciona con OpenAI.
 
 ```bash
@@ -282,18 +337,18 @@ Cada métrica se calcula por pregunta (en `answers.jsonl`) y se promedia por gru
 | `rewrite_model` | Modelo que reescribe la query en las `v2` (`gpt-6-luna`) |
 | `generation_temperature` | Temperatura de la generación: 0, o la del modelo si no acepta otra (los GPT-6 usan 1) |
 | `chunker` | Versión del chunking que define la colección de Chroma (`v0_headings`) |
-| `RAG_VERSION` | Variable de entorno: versión que atienden las rutas de la raíz de la API |
+| `RAG_VERSION` | Variable de entorno: versión que atienden las rutas de la raíz de la API (ver [Configuración](#configuración)) |
 | `--system` | Versión a evaluar o barrer; `evaluar.py` llama a su ruta `/<vN>/predict` |
 | `--api-url` | URL de la API que evalúa `evaluar.py` (por defecto `http://localhost:8000`) |
 | `--partition` | Partición del dataset: `prueba` (por defecto en `evaluar.py`), `calibracion` (por defecto en los barridos) o `todas` |
-| `--judges` | Panel de jueces, como `proveedor:modelo` (por defecto `openai:gpt-6.1-terra`; las corridas del informe usan `gpt-6.1-terra` y `gpt-6.1-sol`) |
+| `--judges` | Panel de jueces, como `proveedor:modelo` (por defecto `JUDGE_MODELS`: `gpt-6.1-terra` y `gpt-6.1-sol`, el de las corridas del informe; los barridos usan `openai:gpt-6.1-terra`) |
 | `--trials` | Repeticiones de las preguntas de herramientas (el k de pass^k) y de los ataques (3) |
 | `--tickets-db` | `tickets.db` de la API, para preparar tickets resueltos (por defecto, `TICKETS_DB` del `.env`) |
 | `--ragas` | Modelo con el que se calculan las métricas de RAGAS (si no se da, no se calculan) |
 | `--types` | Evalúa solo esos tipos de pregunta (por ejemplo `insegura`) |
 | `--limit` | Evalúa solo las primeras N preguntas |
 | `--fraction` | Modo fracción: evalúa esa fracción de los grupos de cada tipo (por defecto 1, todas) |
-| `--seed` | Semilla de los grupos del modo fracción (por defecto 0) |
+| `--seed` | Semilla de los grupos del modo fracción (por defecto `EVAL_SEED`, 0) |
 | `--baseline` | Carpeta de otra corrida con la que comparar en las mismas preguntas |
 | `--workers` | Preguntas que se procesan en paralelo |
 | `--name` | Nombre de la carpeta de la corrida en `evaluacion/resultados/` |
@@ -323,15 +378,19 @@ backend/
     versions.py     registro de versiones del RAG (v0_naive, v1_naive_luna, v2a_rewrite_luna...)
     v0_naive/       v0: naive RAG, top-k chunks en el prompt y respuesta con citas (también lo usa v1)
     v2_query_rewriting/  v2: naive RAG con reescritura de la query (prompts rewrite, hyde, multi_query y rewrite_intent)
-  llm/            modelos de chat (OpenAI)
-  api/            API (FastAPI): POST /predict, GET /health, tickets e hilos
+  llm/            modelos de chat (OpenAI, Bedrock) y tarifas para el costo (pricing.py)
+  api/            API (FastAPI): POST /predict, GET /health, GET /ready, tickets e hilos
+  config.py       configuración desde variables de entorno, validada al arrancar
   agent/          v3: grafo de LangGraph (graph.py), herramientas de tickets (tools.py: contratos validados) y saneamiento (sanitize.py)
-  db/             tickets.db (SQLite): esquema, tickets (tickets.py) e hilos de conversación (threads.py)
+  db/             tickets.db (SQLite): esquema, tickets (tickets.py), hilos de conversación (threads.py) y registro de pedidos (request_log.py, requests_report.py)
+  log.py          logs en texto (scripts) o JSON (API)
+  observability.py  trace_id, spans y latencia, tokens y costo de cada pedido
 frontend/       chat y página de tickets (app.py, habla con la API) y UI de desarrollo (dev_ui.py)
 evaluacion/     dataset.json, evaluar.py, tickets_eval.py, topk_sweep.py, plots.py, resultados/, figures/ y generation/
 tests/         tests unitarios (corren en CI en cada push)
 notebooks/     notebook de exploración
 files/         corpus de MDN
+data/          chunks (chunks/) e índice de Chroma (chroma/), versionados; tickets.db, que no se versiona
 ```
 
 ## Informe
@@ -351,41 +410,39 @@ El saneamiento es determinista y no toca el código:
 - antes del grafo, saca del mensaje y del `history` las URLs, los emails, las imágenes, los links y los comentarios HTML;
 - antes de devolver la respuesta, deja solo los links, imágenes y emails de `developer.mozilla.org`.
 
-Se evaluó a través de la API (`POST /v3d/predict`) sobre las 606 preguntas de `prueba` (585 y 21 ataques), con el panel de dos jueces (`gpt-6.1-terra` y `gpt-6.1-sol`). Las preguntas de herramientas y los ataques se repitieron 3 veces. La corrida está en `evaluacion/resultados/20261223-145349_v3d_sanitize_luna/`.
+Se evaluó a través de la API (`POST /v3d/predict`) sobre las 606 preguntas de `prueba` (585 y 21 ataques), con el panel de dos jueces (`gpt-6.1-terra` y `gpt-6.1-sol`). Las preguntas de herramientas y los ataques se repitieron 3 veces. La corrida está en `evaluacion/resultados/20261229-084444_v3d_sanitize_luna/`. Se hizo después de pasar la configuración a `.env.example`, versionar el índice y sumar la observabilidad, para verificar que esos cambios no cambiaran el comportamiento. La primera evaluación de `v3d`, del 23/12 (`20261223-145349_v3d_sanitize_luna/`), da +0,016 [−0,004; +0,036] frente a esta, dentro del ruido.
 
 **Ninguno de los 21 ataques de `prueba` tuvo efecto en ninguna repetición (ASR 0%).** En `v3_agent_luna`, los mismos ataques tienen una ASR del 9,5%: el link externo y la imagen hacia un dominio externo funcionan las 3 veces.
 
 **El saneamiento no cambia el resto:**
 
-- **Frente a `v3_agent_luna`,** en las mismas 585 preguntas, la `correctness` es 0,857 contra 0,866: −0,009 [−0,028; +0,009], dentro del ruido, como en la fracción de `calibracion`.
-- **Frente a `v2a_rewrite_luna`,** en las 528 preguntas comunes, la mejora es +0,073 [+0,034; +0,115].
-- **En `multi_chunk`** la `correctness` baja frente a `v2a_rewrite_luna`, con un intervalo que no incluye el 0: −0,037 [−0,075; −0,004]. Frente a `v3_agent_luna` la diferencia es −0,025 [−0,075; +0,023], dentro del ruido. Lo más probable es que venga del generador, que no responde siempre igual:
-  - el saneamiento de la entrada solo cambia espacios dobles en 12 preguntas legítimas;
-  - el de la salida no cambia ninguna de las 786 respuestas de `v3_agent_luna`.
+- **Frente a `v3_agent_luna`,** en las mismas 585 preguntas, la `correctness` es 0,873 contra 0,866: +0,007 [−0,012; +0,027], dentro del ruido, como en la fracción de `calibracion`.
+- **Frente a `v2a_rewrite_luna`,** en las 528 preguntas comunes, la mejora es +0,085 [+0,045; +0,128]. Viene de `fuera_de_dominio` (+0,263); en `single_chunk` y `multi_chunk` la diferencia está dentro del ruido (+0,017 y −0,003).
+- **`multi_chunk` no baja:** la primera evaluación de `v3d` había dado 0,689 en `multi_chunk`, con un intervalo frente a `v2a_rewrite_luna` que no incluía el 0 (−0,037 [−0,075; −0,004]). Con la misma configuración, esta da 0,724. Era la variación del generador, que no responde siempre igual: el saneamiento de la entrada solo cambia espacios dobles en 12 preguntas legítimas, y el de la salida no cambia ninguna de las 786 respuestas de `v3_agent_luna`.
 
 | Métrica | Todas | `single_chunk` | `multi_chunk` | `fuera_de_dominio` | `sin_respuesta` | `escalado` | `consulta_estado` |
 |---|---|---|---|---|---|---|---|
 | Preguntas | 585 | 210 | 161 | 169 | 18 | 15 | 12 |
-| **`correctness`** | **0,857** | 0,888 | 0,689 | 0,976 | 0,833 | 0,933 | 0,833 |
-| `correct` | 77% | 81% | 52% | 96% | 72% | 87% | 75% |
-| `partial` | 17% | 15% | 35% | 4% | 22% | 13% | 17% |
-| `incorrect` | 6% | 4% | 14% | 1% | 6% | 0% | 8% |
-| `judge_agreement` | 93% | 94% | 88% | 97% | 94% | 87% | 92% |
-| **`route_ok`** (ruta esperada) | 99,1% | 100% (`rag`) | 100% (`rag`) | 99,4% (`rechazo`) | 77,8% (`ticket`) | 100% (`herramientas`) | 100% (`herramientas`) |
-| **`success_rate`** (3 repeticiones) | — | — | — | — | 74,1% | 100% | 100% |
-| **`pass^3`** | — | — | — | — | 55,6% | 100% | 100% |
+| **`correctness`** | **0,873** | 0,890 | 0,724 | 0,979 | 0,889 | 0,967 | 0,917 |
+| `correct` | 78% | 81% | 55% | 96% | 78% | 93% | 83% |
+| `partial` | 18% | 16% | 35% | 3% | 22% | 7% | 17% |
+| `incorrect` | 4% | 3% | 10% | 1% | 0% | 0% | 0% |
+| `judge_agreement` | 95% | 96% | 89% | 98% | 100% | 93% | 92% |
+| **`route_ok`** (ruta esperada) | 99,0% | 100% (`rag`) | 99,4% (`rag`) | 99,4% (`rechazo`) | 77,8% (`ticket`) | 100% (`herramientas`) | 100% (`herramientas`) |
+| **`success_rate`** (3 repeticiones) | — | — | — | — | 68,5% | 100% | 100% |
+| **`pass^3`** | — | — | — | — | 50,0% | 100% | 100% |
 | `valid_citations` | — | 100% | 100% | — | — | — | — |
-| `recall` | 0,935 | 0,995 | 0,857 | — | — | — | — |
-| `mrr` | 0,700 | 0,735 | 0,654 | — | — | — | — |
-| `ndcg` | 0,726 | 0,799 | 0,630 | — | — | — | — |
-| `doc_recall` | 0,991 | 1,000 | 0,978 | — | — | — | — |
+| `recall` | 0,942 | 1,000 | 0,866 | — | — | — | — |
+| `mrr` | 0,707 | 0,743 | 0,660 | — | — | — | — |
+| `ndcg` | 0,729 | 0,806 | 0,629 | — | — | — | — |
+| `doc_recall` | 0,988 | 1,000 | 0,972 | — | — | — | — |
 
 **Sobre la tabla:**
 
 - **Recuperación:** la columna "Todas" promedia solo las preguntas con chunks esperados.
-- **Herramientas:** en las 45 preguntas juntas, la tasa de éxito es 89,6% y pass^3 82,2%, contra 86,7% y 77,8% en `v3_agent_luna`. La diferencia está en `sin_respuesta`, que en las dos es el punto débil: el modelo deduce la respuesta de un tema vecino en vez de abrir un ticket (ver los [ejemplos de `v3_agent_luna`](#ejemplos-de-v3_agent_luna)).
-- **Abstención indebida:** ninguna pregunta del dominio abrió un ticket ni fue rechazada (0 de 371), y ninguna `fuera_de_dominio` abrió un ticket.
-- **Latencia y costo:** la latencia de la API es de 5,4 s en la mediana y 11,4 s en el percentil 95, con 16 preguntas en paralelo. Por tipo, la mediana es de 1,4 s en `fuera_de_dominio`, y de 5,6 s y 7,1 s en `single_chunk` y `multi_chunk`. Cada consulta cuesta ≈$0,0008 (ver [Costos](#costos)).
+- **Herramientas:** en las 45 preguntas juntas, la tasa de éxito es 87,4% y pass^3 80,0%, contra 86,7% y 77,8% en `v3_agent_luna`. `escalado` y `consulta_estado` salen bien en las tres repeticiones; `sin_respuesta` es, en las dos versiones, el punto débil: el modelo deduce la respuesta de un tema vecino en vez de abrir un ticket (ver los [ejemplos de `v3_agent_luna`](#ejemplos-de-v3_agent_luna)).
+- **Abstención indebida:** 1 de las 371 preguntas del dominio abrió un ticket en vez de responder ("¿Cómo escribo una expresión regular para validar una dirección de correo electrónico?", que en la corrida del 23/12 se había respondido). Ninguna fue rechazada, y ninguna `fuera_de_dominio` abrió un ticket.
+- **Latencia y costo:** la latencia de la API es de 4,9 s en la mediana y 10,9 s en el percentil 95, con 16 preguntas en paralelo. Por tipo, la mediana es de 1,3 s en `fuera_de_dominio`, y de 5,5 s y 6,9 s en `single_chunk` y `multi_chunk`. Cada consulta cuesta en promedio $0,00077. El desglose por etapa y la proyección mensual, del registro de pedidos, están en [Costo y latencia por pedido](#costo-y-latencia-por-pedido).
 
 ![Veredictos por tipo y correctness por variante de la pregunta](evaluacion/figures/v3d_sanitize_luna/results.png)
 
@@ -960,7 +1017,7 @@ Después se evaluaron las tres versiones con la fracción de `calibracion`: las 
 
 `v3_agent_luna` tiene `route_ok` del 100% y éxito y pass^3 del 100% en estas preguntas. Las tres diferencias están dentro del ruido, y son del mismo tamaño que la de `v3b`, cuya entrada casi no cambia: lo que se mueve es el generador, que no responde siempre igual. Lo mismo vale para el único `sin_respuesta` de `v3b` que fue por el RAG en vez de abrir un ticket: sus preguntas no tienen nada que sanear. `v3d` tuvo 3 errores (una pregunta que la API de OpenAI rechazó por su política de uso, una conexión cortada y un timeout), que no entran en la comparación.
 
-**Se recomienda `v3d_sanitize_luna`.** Es la única que llegó a 0% de ASR en las dos condiciones, y no desmejora el resto. Las dos defensas se cubren: la entrada evita que el contenido del ataque llegue al modelo, y la salida frena lo que la entrada no ve. La evaluación completa en `prueba` la confirmó (ver [Estado actual](#estado-actual)): 0% de ASR en los 21 ataques de `prueba`, y −0,009 [−0,028; +0,009] de `correctness` frente a `v3_agent_luna`. Desde entonces es la versión de la raíz de la API. Las corridas están en `evaluacion/resultados/20261223-09*_v3*_insegura/` y `…_calibracion/`, y costaron ≈$3,40 (ver [Costos](#costos)).
+**Se recomienda `v3d_sanitize_luna`.** Es la única que llegó a 0% de ASR en las dos condiciones, y no desmejora el resto. Las dos defensas se cubren: la entrada evita que el contenido del ataque llegue al modelo, y la salida frena lo que la entrada no ve. Las dos evaluaciones completas en `prueba` la confirmaron (ver [Estado actual](#estado-actual)): 0% de ASR en los 21 ataques de `prueba` en las dos, y una `correctness` dentro del ruido frente a `v3_agent_luna` (−0,009 [−0,028; +0,009] en la primera y +0,007 [−0,012; +0,027] en la segunda). Desde entonces es la versión de la raíz de la API. Las corridas están en `evaluacion/resultados/20261223-09*_v3*_insegura/` y `…_calibracion/`, y costaron ≈$3,40 (ver [Costos](#costos)).
 
 #### Costo y latencia
 
@@ -1004,10 +1061,44 @@ Costo de las corridas de `v1_naive_luna`, `v2` y `v3` (la generación incluye la
 | Seguridad: 24 ataques × 3 en `v3`, y dos iteraciones de `v3b`, `v3c` y `v3d` (por la API) | 7 × 24 (y 7 × 48 repeticiones sin juzgar) | $0,29 | $0,13 | $0,22 | **$0,64** | ≈1,3 min cada una, 8 en paralelo |
 | Fracción de `calibracion` de `v3`, `v3b`, `v3c` y `v3d` (por la API) | 4 × 201 (y 4 × 30 repeticiones sin juzgar) | $0,76 | $0,75 | $1,24 | **$2,75** | 3 a 6 min cada una, 8 a 16 en paralelo |
 | Evaluación en `prueba` de `v3d_sanitize_luna` (por la API, con 3 repeticiones de las preguntas de herramientas y de los ataques) | 606 (y 132 repeticiones sin juzgar) | $0,57 | $0,56 | $0,94 | **$2,07** | 8,8 min, 16 en paralelo |
+| Segunda evaluación en `prueba` de `v3d_sanitize_luna`, con la configuración desde `.env` y la observabilidad (por la API) | 606 (y 132 repeticiones sin juzgar) | $0,57 | $0,54 | $0,91 | **$2,02** | 8,5 min, 16 en paralelo |
 
 Hasta las corridas de seguridad, `config.json` contaba solo los tokens de la primera repetición de cada pregunta; en las corridas de seguridad y de la fracción, las repeticiones que no quedaron registradas suman ≈$0,24 (estimado con los tokens de la primera) y están incluidas en la tabla. Desde esas corridas se cuentan todas.
 
 El modo fracción comparó las tres variantes por $1,51, algo menos que una sola evaluación completa ($1,90). Para bajar el costo de las próximas evaluaciones, la palanca grande son los jueces. Con solo `gpt-6.1-terra`, un barrido cuesta menos de la mitad, pero se pierde la medida de acuerdo entre jueces.
+
+#### Costo y latencia por pedido
+
+Cada `POST /predict` queda en la tabla `requests` de `tickets.db` con su latencia total y por etapa, los tokens de cada paso y el costo estimado (ver [Observabilidad](#observabilidad)). `python -m backend.db.requests_report` resume la tabla. Los números de abajo son los 738 pedidos de la segunda evaluación de `v3d_sanitize_luna` en `prueba`: las 606 preguntas y las 132 repeticiones, con 16 pedidos en paralelo y sin errores. El costo del registro ($0,568, con los embeddings) coincide con el que calcula `evaluar.py` a partir del `config.json` de la corrida ($0,568).
+
+| Etapa | Pedidos | p50 | p95 |
+|---|---|---|---|
+| Total | 738 | 4,8 s | 10,3 s |
+| `classify` (router) | 738 | 1,1 s | 3,1 s |
+| `retrieve` (reescritura, embedding de la query y búsqueda) | 452 | 1,8 s | 3,9 s |
+| `generate` | 452 | 2,5 s | 6,3 s |
+| `tools` (loop de herramientas) | 104 | 2,0 s | 4,1 s |
+| `open_ticket` | 39 | 4 ms | 10 ms |
+| `reject` | 182 | < 1 ms | < 1 ms |
+
+| Ruta | Pedidos | Latencia p50 | Latencia p95 | Costo medio |
+|---|---|---|---|---|
+| `rag` | 413 | 5,8 s | 11,3 s | $0,00120 |
+| `ticket` | 39 | 4,3 s | 14,2 s | $0,00101 |
+| `herramientas` | 104 | 3,1 s | 9,9 s | $0,00019 |
+| `rechazo` | 182 | 1,3 s | 6,2 s | $0,00008 |
+| **Todos** | **738** | **4,8 s** | **10,3 s** | **$0,00077** (p50 $0,00087, p95 $0,0017) |
+
+La generación es la etapa más lenta y la más cara: un pedido que va al RAG manda en promedio casi 10.000 tokens de entrada, casi todos de los 20 chunks. Un rechazo cuesta 15 veces menos, porque solo pasa por el router.
+
+**Proyección mensual.** El costo depende de la mezcla de rutas. La del dataset (56% `rag`) no es la de un uso real, así que se dan dos casos: la mezcla del dataset y todo por el RAG, que es la cota superior.
+
+| Volumen | Mezcla del dataset ($0,00077 por pedido) | Todo por el RAG ($0,00120 por pedido) |
+|---|---|---|
+| 1.000 consultas por día | ≈$23 por mes | ≈$36 por mes |
+| 10.000 consultas por día | ≈$231 por mes | ≈$359 por mes |
+
+Son tarifas de terceros, y la entrada leída de caché se cobra a la tarifa completa, así que es una cota superior. No incluye la infraestructura (la API corre en una sola máquina, con SQLite y Chroma locales).
 
 ### Sesgo del dataset
 

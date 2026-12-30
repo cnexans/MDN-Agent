@@ -1,6 +1,6 @@
 PYTHON ?= .venv/bin/python
 
-.PHONY: install test rag generate-eval eval sweep threshold-sweep plots dev-ui corpus-ui eval-ui api start
+.PHONY: install test rag generate-eval eval sweep threshold-sweep plots dev-ui corpus-ui eval-ui label-ui api start
 
 install:            ## crea el entorno virtual e instala dependencias
 	test -d .venv || python3 -m venv .venv
@@ -97,6 +97,10 @@ corpus-ui:
 # Explorador del dataset de evaluación (Streamlit, :8504).
 eval-ui:
 	PYTHONPATH=. $(PYTHON) -m streamlit run frontend/eval_ui.py --server.port 8504 --browser.gatherUsageStats false $(ARGS)
+
+# Etiquetado manual de respuestas de una corrida, para validar a los jueces (Streamlit, :8505).
+label-ui:
+	PYTHONPATH=. $(PYTHON) -m streamlit run frontend/label_ui.py --server.port 8505 --browser.gatherUsageStats false $(ARGS)
 
 # API (FastAPI) con POST /predict y GET /health; documentación en http://localhost:8000/docs
 api:

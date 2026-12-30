@@ -7,6 +7,8 @@
     python -m backend.rag.ingestion.main --chunker v0_headings   # versión del chunking (backend/rag/chunking/versions.py)
 
 Cada versión del chunking escribe su CSV en data/chunks/<versión>/chunks.csv y su colección mdn_<versión>_<modelo>.
+Los valores por defecto del corpus (CORPUS_DIR), el chunking (CHUNKER), la carpeta de Chroma (CHROMA_DIR) y el
+modelo de embeddings (EMBEDDING_MODEL) salen de la configuración (backend/config.py, .env.example).
 """
 import argparse
 import logging
@@ -16,8 +18,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from backend.config import load_settings
 from backend.log import setup_logging
-from backend.rag.chunking.versions import CHUNKERS, DEFAULT_CHUNKER, csv_path
+from backend.rag.chunking.versions import CHUNKERS, csv_path
 from backend.rag.embeddings import EmbeddingModel, OpenAIEmbeddings
 from backend.rag.ingestion.dataset import add_token_counts, enrich_dataset, load_dataset, read_chunks_csv, to_csv_frame
 from backend.rag.ingestion.ingestor import Ingestor, default_collection_name
@@ -27,13 +30,18 @@ logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
-# Corpus del TP: la JavaScript Guide de MDN.
+# Corpus del TP: la JavaScript Guide de MDN (el valor por defecto del explorador del corpus; la ingesta usa CORPUS_DIR).
 DEFAULT_PATTERN = './files/en-us/web/javascript/guide/**/*.md'
 
 # Valor de --embedding-model -> función que crea el modelo. Se crea al correr, después de cargar el .env.
 EMBEDDING_MODELS = {
-    'openai': lambda: OpenAIEmbeddings('text-embedding-3-small', os.environ.get('OPENAI_API_KEY')),
+    'openai': lambda: OpenAIEmbeddings(load_settings().embedding_model_name, os.environ.get('OPENAI_API_KEY')),
 }
+
+
+def corpus_pattern(corpus_dir: str) -> str:
+    """El glob de los markdown de una carpeta del corpus, como lo espera load_dataset ('./files/.../**/*.md')."""
+    return f'./{Path(corpus_dir).as_posix().strip("/")}/**/*.md'
 
 
 def parse_args(argv=None):
@@ -44,15 +52,19 @@ def parse_args(argv=None):
 
     Returns:
         Las opciones leídas.
+
+    Raises:
+        ConfigError: si la configuración de las variables de entorno es inválida.
     """
+    settings = load_settings()
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--step', choices=['chunk', 'ingest', 'all'], default='all')
     p.add_argument('--dry-run', action='store_true', help='no escribe archivos ni llama al modelo de embeddings')
-    p.add_argument('--pattern', default=DEFAULT_PATTERN,
-                   help="archivos del corpus (por defecto la JavaScript Guide; todo MDN: './files/**/*.md')")
-    p.add_argument('--chunker', choices=list(CHUNKERS), default=DEFAULT_CHUNKER, help='versión del chunking')
+    p.add_argument('--pattern', default=corpus_pattern(settings.corpus_dir),
+                   help="archivos del corpus (por defecto los de CORPUS_DIR, la JavaScript Guide; todo MDN: './files/**/*.md')")
+    p.add_argument('--chunker', choices=list(CHUNKERS), default=settings.chunker, help='versión del chunking (CHUNKER)')
     p.add_argument('--csv', default=None, help='por defecto: data/chunks/<chunker>/chunks.csv')
-    p.add_argument('--chroma-dir', default='data/chroma')
+    p.add_argument('--chroma-dir', default=settings.chroma_dir, help='por defecto: CHROMA_DIR')
     p.add_argument('--collection', default=None, help='por defecto: mdn_<chunker>_<modelo>')
     p.add_argument('--embedding-model', choices=list(EMBEDDING_MODELS), default='openai')
     p.add_argument('--batch-size', type=int, default=100)
@@ -120,8 +132,8 @@ def main(argv=None, count_tokens=None):
         argv: argumentos del CLI. Si es None, usa sys.argv.
         count_tokens: contador de tokens. Por defecto, tiktoken con cl100k_base.
     """
-    args = parse_args(argv)
     load_dotenv(REPO_ROOT / '.env')
+    args = parse_args(argv)
     embedding_model = EMBEDDING_MODELS[args.embedding_model]()
 
     if args.step in ('chunk', 'all'):

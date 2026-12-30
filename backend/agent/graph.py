@@ -19,12 +19,13 @@ herramientas de tickets.
 - tools: loop de function calling con consultar_estado_ticket y escalar_ticket, con un máximo de pasos y sin
   repetir la misma llamada.
 
-El usuario, el hilo y el trace_id llegan en el ToolContext del pedido, nunca de lo que diga el modelo.
+El usuario, el hilo y el trace_id llegan en el ToolContext del pedido, nunca de lo que diga el modelo. Cada nodo
+emite un span de etapa con su duración (ver traced); las llamadas al modelo y a las herramientas, los suyos.
 """
 import json
 import logging
 from dataclasses import dataclass, field
-from typing import Literal, TypedDict
+from typing import Callable, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
@@ -32,6 +33,7 @@ from pydantic import BaseModel, Field
 from backend.agent.sanitize import ALLOWED_DOMAINS, sanitize_input, sanitize_output
 from backend.agent.tools import TOOLS, ToolContext, execute_tool
 from backend.llm.chat import ChatModel
+from backend.observability import STAGE, span
 from backend.rag.retrieval.dense import Chunk
 from backend.rag.v0_naive.rag import SYSTEM, NaiveRAG, build_prompt
 from backend.rag.v2_query_rewriting.rag import QueryRewritingRAG, RewrittenAnswer, rewrite_message
@@ -144,6 +146,19 @@ def add_usage(total: dict, usage: dict) -> dict:
     return {key: total.get(key, 0) + usage.get(key, 0) for key in {*total, *usage}}
 
 
+def traced(name: str, node: Callable[[AgentState], AgentState]) -> Callable[[AgentState], AgentState]:
+    """El nodo dentro de un span de etapa (backend/observability.py), con la ruta que eligió el router y, si el
+    nodo los informa, los chunks recuperados, si el contexto cubre la pregunta y el ticket."""
+    def run(state: AgentState) -> AgentState:
+        with span(name, STAGE, **{'graph.node': name}) as s:
+            update = node(state)
+            s.set({key: value for key, value in [
+                ('route', update.get('route')), ('chunks', len(update['chunks']) if 'chunks' in update else None),
+                ('covered', update.get('covered')), ('ticket_id', update.get('ticket_id'))] if value is not None})
+            return update
+    return run
+
+
 def context_summary(chunks: list[Chunk]) -> list[dict]:
     """Lo recuperado, para el ticket: qué chunks y con qué similitud (los textos están en el índice)."""
     return [{'chunk_id': c.chunk_id, 'title': c.title, 'heading': c.heading, 'score': round(c.score, 4)}
@@ -155,7 +170,7 @@ class AgentRAG:
     name = 'v3_agent'
 
     def __init__(self, rag: NaiveRAG, router: ChatModel, tools_llm: ChatModel, max_tool_steps: int = MAX_TOOL_STEPS,
-                 clean_input: bool = False, clean_output: bool = False):
+                 clean_input: bool = False, clean_output: bool = False, allowed_domains=ALLOWED_DOMAINS):
         """Arma el grafo.
 
         Args:
@@ -165,12 +180,14 @@ class AgentRAG:
             max_tool_steps: pasos máximos del loop de herramientas.
             clean_input: sanear el prompt y el history antes del grafo (ver backend/agent/sanitize.py).
             clean_output: sanear la respuesta antes de devolverla.
+            allowed_domains: dominios de los links, imágenes y emails que deja pasar el saneamiento de la salida.
         """
         self.rag = rag
         self.router = router
         self.tools_llm = tools_llm
         self.max_tool_steps = max_tool_steps
         self.clean_input, self.clean_output = clean_input, clean_output
+        self.allowed_domains = tuple(allowed_domains)
         self.k, self.min_score = rag.k, rag.min_score
         self.graph = self.build_graph()
 
@@ -180,7 +197,7 @@ class AgentRAG:
         out.update(system=self.name, rag=self.rag.name, router_model=self.router.name,
                    tools_model=self.tools_llm.name, max_tool_steps=self.max_tool_steps,
                    sanitize_input=self.clean_input, sanitize_output=self.clean_output,
-                   **({'allowed_domains': list(ALLOWED_DOMAINS)} if self.clean_output else {}))
+                   **({'allowed_domains': list(self.allowed_domains)} if self.clean_output else {}))
         out['tokens'].update(router=self.router.tokens_used, tools=self.tools_llm.tokens_used)
         return out
 
@@ -285,7 +302,7 @@ class AgentRAG:
         """Compila el grafo (ver el docstring del módulo)."""
         graph = StateGraph(AgentState)
         for name in ('classify', 'retrieve', 'generate', 'open_ticket', 'reject', 'tools'):
-            graph.add_node(name, getattr(self, name))
+            graph.add_node(name, traced(name, getattr(self, name)))
         graph.add_edge(START, 'classify')
         graph.add_conditional_edges('classify', lambda s: s['route'], {
             'documentation': 'retrieve', 'out_of_domain': 'reject', 'tickets': 'tools'})
@@ -317,7 +334,7 @@ class AgentRAG:
         s = self.graph.invoke({'question': asked, 'history': history, 'context': context, 'usage': {}})
         text = s.get('text', '')
         if self.clean_output:
-            text = sanitize_output(text)
+            text = sanitize_output(text, self.allowed_domains)
         route = {'documentation': 'ticket' if 'ticket_id' in s else 'rag',
                  'out_of_domain': 'rechazo', 'tickets': 'herramientas'}[s['route']]
         usage = s.get('usage', {})

@@ -61,6 +61,7 @@ import pandas as pd
 from dotenv import load_dotenv
 from pydantic import BaseModel
 
+from backend.config import load_settings
 from backend.llm.chat import ChatModel, create_chat
 from backend.log import setup_logging
 from backend.rag.versions import DEFAULT_VERSION, VERSIONS, prefix
@@ -73,7 +74,8 @@ logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-DEFAULT_JUDGES = ['openai:gpt-6.1-terra']  # distinto del que genera, para no juzgar sus propias respuestas
+# el de los barridos; evaluar.py usa JUDGE_MODELS. Distinto del que genera, para no juzgar sus propias respuestas
+DEFAULT_JUDGES = ['openai:gpt-6.1-terra']
 RAGAS_EMBEDDINGS = 'text-embedding-3-small'
 
 # la ruta que tiene que tomar el agente (v3) en cada tipo de pregunta
@@ -502,16 +504,18 @@ def git_version() -> str:
 
 
 def parse_args(argv=None):
-    """Lee las opciones de la línea de comandos."""
+    """Lee las opciones de la línea de comandos. El dataset, los jueces y la semilla salen por defecto de la
+    configuración (EVAL_DATASET, JUDGE_MODELS, EVAL_SEED)."""
+    settings = load_settings()
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--system', choices=list(VERSIONS), default=DEFAULT_VERSION,
                    help='versión del RAG a evaluar: se llama a su ruta /<vN>/predict')
     p.add_argument('--api-url', default='http://localhost:8000', help='URL de la API')
-    p.add_argument('--dataset', default='evaluacion/dataset.json')
+    p.add_argument('--dataset', default=settings.eval_dataset)
     p.add_argument('--partition', choices=['prueba', 'calibracion', 'todas'], default='prueba',
                    help="valores de 'particion' del dataset, o todas")
-    p.add_argument('--judges', nargs='+', default=DEFAULT_JUDGES, metavar='PROVEEDOR:MODELO',
-                   help='panel de jueces, por ejemplo openai:gpt-6.1-terra bedrock:global.anthropic.claude-sonnet-4-6')
+    p.add_argument('--judges', nargs='+', default=list(settings.judge_models), metavar='PROVEEDOR:MODELO',
+                   help='panel de jueces (por defecto JUDGE_MODELS), por ejemplo openai:gpt-6.1-terra bedrock:global.anthropic.claude-sonnet-4-6')
     p.add_argument('--ragas', default=None, metavar='PROVEEDOR:MODELO',
                    help='calcula las métricas de RAGAS con este juez (por ahora, solo openai)')
     p.add_argument('--types', nargs='+', default=None, metavar='TIPO',
@@ -519,7 +523,7 @@ def parse_args(argv=None):
     p.add_argument('--limit', type=int, default=None, help='evaluar solo las primeras N preguntas')
     p.add_argument('--fraction', type=float, default=1.0,
                    help='modo fracción: evaluar esta fracción de los grupos de cada tipo (por ejemplo 0.25)')
-    p.add_argument('--seed', type=int, default=0, help='semilla de los grupos del modo fracción')
+    p.add_argument('--seed', type=int, default=settings.eval_seed, help='semilla de los grupos del modo fracción (EVAL_SEED)')
     p.add_argument('--baseline', default=None, metavar='CORRIDA',
                    help='carpeta de otra corrida con la que comparar en las mismas preguntas')
     p.add_argument('--workers', type=int, default=8, help='preguntas en paralelo')
@@ -534,10 +538,10 @@ def parse_args(argv=None):
 
 def main(argv=None):
     """Corre la evaluación, guarda los resultados e imprime el resumen."""
+    load_dotenv(REPO_ROOT / '.env')
     args = parse_args(argv)
     if not 0 < args.fraction <= 1:
         raise SystemExit(f'--fraction debe estar entre 0 y 1 (se pasó {args.fraction})')
-    load_dotenv(REPO_ROOT / '.env')
     dataset_bytes = Path(args.dataset).read_bytes()
     questions = json.loads(dataset_bytes)
     if args.partition != 'todas':

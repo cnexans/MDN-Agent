@@ -56,6 +56,22 @@ def chroma(tmp_path):
 
 # --- recuperación ----------------------------------------------------------
 
+def test_retriever_reads_a_working_copy_and_leaves_the_index_untouched(chroma):
+    """Chroma escribe en chroma.sqlite3 al abrirlo: el índice versionado no tiene que cambiar al consultarlo."""
+    from backend.rag.retrieval.index import read_only_client
+    before = {p: p.read_bytes() for p in chroma.rglob('*') if p.is_file()}
+    retriever = DenseRetriever(AxisEmbeddings(), str(chroma), 'mdn_v0_headings_axis-model', k=1)
+    assert retriever.retrieve('what is a closure?')[0].chunk_id == 'guide/closures#001'
+    assert {p: p.read_bytes() for p in chroma.rglob('*') if p.is_file()} == before
+    assert read_only_client(chroma) is read_only_client(str(chroma))       # una copia por proceso
+
+
+def test_read_only_client_fails_on_a_missing_index(tmp_path):
+    from backend.rag.retrieval.index import read_only_client
+    with pytest.raises(FileNotFoundError):
+        read_only_client(tmp_path / 'no-existe')
+
+
 def test_retriever_returns_most_similar_first(chroma):
     retriever = DenseRetriever(AxisEmbeddings(), str(chroma), k=2)
     chunks = retriever.retrieve('how does a closure work?')
@@ -171,7 +187,7 @@ def test_versions_share_one_signature_and_api_uses_version_config(monkeypatch):
     built = []
     monkeypatch.setitem(versions.VERSIONS, 'v0_naive', lambda *a, **kw: built.append((a, kw)))
     monkeypatch.setattr(api, 'VERSIONS', versions.VERSIONS)
-    api.default_factories()['v0_naive']()
+    api.default_factories('data/chroma')['v0_naive']()
     assert built == [(('data/chroma',), {})]                         # sin k ni umbral: los de la versión
 
 
@@ -203,8 +219,9 @@ def test_evaluar_end_to_end(chroma, tmp_path, monkeypatch):
     config = json.loads((run / 'config.json').read_text())
     assert config['questions'] == 3 and config['k'] == 1 and config['errors'] == 0
     assert config['system'] == 'v0_naive' and config['tokens']['generation'] == 0
-    assert config['judges'] == ['openai:gpt-6.1-terra'] and config['ragas'] is None
-    assert rows[0]['verdicts'] == {'openai:gpt-6.1-terra': 'correct'} and rows[0]['judge_agreement']
+    assert config['judges'] == ['openai:gpt-6.1-terra', 'openai:gpt-6.1-sol'] and config['ragas'] is None   # JUDGE_MODELS
+    assert rows[0]['verdicts'] == {'openai:gpt-6.1-terra': 'correct', 'openai:gpt-6.1-sol': 'correct'}
+    assert rows[0]['judge_agreement']
     assert 'contexts' not in rows[0]                                          # los textos no se guardan
     summary = json.loads((run / 'summary.json').read_text())
     assert {r['tipo'] for r in summary['by_type']} == {'single_chunk', 'fuera_de_dominio'}

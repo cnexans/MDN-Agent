@@ -2,6 +2,7 @@
 llamadas a herramientas (call_tools, solo OpenAI por ahora).
 
 Un adaptador por proveedor (OpenAIChat, BedrockChat); create_chat('proveedor:modelo') elige el que corresponde.
+Cada llamada a la API emite un span (backend/observability.py) con el modelo, los tokens y el motivo de fin.
 """
 import logging
 import os
@@ -11,6 +12,8 @@ from typing import TypeVar
 
 from openai import BadRequestError, OpenAI
 from pydantic import BaseModel
+
+from backend.observability import FINISH_REASONS, INPUT_TOKENS, OUTPUT_TOKENS, RESPONSE_MODEL, model_span
 
 T = TypeVar('T', bound=BaseModel)
 
@@ -97,17 +100,21 @@ def chat_messages(system: str, user: str, history: list[dict] | None = None) -> 
 class OpenAIChat(ChatModel):
     """Chat de la API de OpenAI con structured outputs."""
 
-    def __init__(self, model: str = 'gpt-6-luna', api_key: str | None = None, temperature: float = 0.7):
+    def __init__(self, model: str = 'gpt-6-luna', api_key: str | None = None, temperature: float = 0.7,
+                 max_tokens: int | None = None):
         """Crea el modelo sin conectarse todavía a la API.
 
         Args:
             model: nombre del modelo de OpenAI.
             api_key: clave de la API. Si es None, el cliente de OpenAI la toma de OPENAI_API_KEY.
             temperature: temperatura de muestreo.
+            max_tokens: tope de tokens de salida (max_completion_tokens, incluye el razonamiento). Si es None no
+                se manda y el tope es el del modelo.
         """
         self.name = model
         self.api_key = api_key
         self.temperature = temperature
+        self.max_tokens = max_tokens
         self._client = None
         self._lock = threading.Lock()  # tokens_used se suma desde varios hilos en la evaluación
         self.usage = {'input': 0, 'cached': 0, 'output': 0, 'reasoning': 0}
@@ -158,8 +165,22 @@ class OpenAIChat(ChatModel):
                                for c in message.tool_calls or []]}
 
     def _call(self, method, **kwargs):
+        """Llama a la API dentro de un span de la llamada (con los tokens, el motivo de fin y el modelo de la
+        respuesta, según la API)."""
+        with model_span('openai', 'chat', self.name) as s:
+            resp = self._call_with_temperature(method, **kwargs)
+            u = resp.usage
+            s.set({INPUT_TOKENS: getattr(u, 'prompt_tokens', 0) or 0,
+                   OUTPUT_TOKENS: getattr(u, 'completion_tokens', 0) or 0,
+                   FINISH_REASONS: [getattr(c, 'finish_reason', None) for c in resp.choices],
+                   RESPONSE_MODEL: getattr(resp, 'model', None)})
+            return resp
+
+    def _call_with_temperature(self, method, **kwargs):
         """Llama a la API con la temperatura configurada. Si el modelo no acepta 'temperature' (algunos modelos
         de razonamiento solo admiten la de por defecto), reintenta sin ella y ya no la manda más."""
+        if self.max_tokens is not None:
+            kwargs['max_completion_tokens'] = self.max_tokens
         if self.temperature is not None and not self._no_temperature:
             try:
                 return method(model=self.name, temperature=self.temperature, **kwargs)
@@ -217,9 +238,12 @@ class BedrockChat(ChatModel):
         return self._client
 
     def _converse(self, system: str, messages: list[dict], **extra) -> dict:
-        resp = self.client.converse(
-            modelId=self.name, system=[{'text': system}], messages=messages,
-            inferenceConfig={'temperature': self.temperature, 'maxTokens': self.max_tokens}, **extra)
+        with model_span('aws.bedrock', 'chat', self.name) as s:
+            resp = self.client.converse(
+                modelId=self.name, system=[{'text': system}], messages=messages,
+                inferenceConfig={'temperature': self.temperature, 'maxTokens': self.max_tokens}, **extra)
+            s.set({INPUT_TOKENS: resp['usage'].get('inputTokens', 0), OUTPUT_TOKENS: resp['usage'].get('outputTokens', 0),
+                   FINISH_REASONS: [resp.get('stopReason')]})
         with self._lock:
             self.tokens_used += resp['usage']['totalTokens']
         self._set_last_usage({'input': resp['usage'].get('inputTokens', 0), 'cached': 0,
@@ -251,17 +275,19 @@ class BedrockChat(ChatModel):
 
 
 PROVIDERS = {
-    'openai': lambda model, temperature: OpenAIChat(model, temperature=temperature),
-    'bedrock': lambda model, temperature: BedrockChat(model, temperature=temperature),
+    'openai': lambda model, temperature, max_tokens: OpenAIChat(model, temperature=temperature, max_tokens=max_tokens),
+    'bedrock': lambda model, temperature, max_tokens: BedrockChat(model, temperature=temperature,
+                                                                  **({'max_tokens': max_tokens} if max_tokens else {})),
 }
 
 
-def create_chat(spec: str, temperature: float = 0) -> ChatModel:
+def create_chat(spec: str, temperature: float = 0, max_tokens: int | None = None) -> ChatModel:
     """Crea un modelo de chat a partir de 'proveedor:modelo'.
 
     Args:
         spec: por ejemplo 'openai:gpt-6.1-terra' o 'bedrock:global.anthropic.claude-sonnet-4-6'.
         temperature: temperatura de muestreo.
+        max_tokens: tope de tokens de salida. Si es None, el del proveedor (OpenAI: el del modelo; Bedrock: 2048).
 
     Returns:
         El modelo. Su name es el spec completo, para distinguir el mismo modelo en dos proveedores.
@@ -272,6 +298,6 @@ def create_chat(spec: str, temperature: float = 0) -> ChatModel:
     provider, sep, model = spec.partition(':')
     if not sep or not model or provider not in PROVIDERS:
         raise ValueError(f'Modelo {spec!r} inválido: use "proveedor:modelo" con proveedor en {list(PROVIDERS)}')
-    chat = PROVIDERS[provider](model, temperature)
+    chat = PROVIDERS[provider](model, temperature, max_tokens)
     chat.spec = spec
     return chat

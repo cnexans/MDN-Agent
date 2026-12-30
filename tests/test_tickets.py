@@ -68,10 +68,14 @@ def test_escalate_open_then_idempotent_and_resolved_is_rejected(db):
 
 def test_tools_validate_arguments_and_take_user_from_code(db, caplog):
     ctx = ToolContext(db, 'ana', trace_id='abc123')
-    with caplog.at_level(logging.INFO, logger='backend.agent.tools'):
+    with caplog.at_level(logging.INFO, logger='backend.observability'):
         created = execute_tool('crear_ticket', {'pregunta': 'p', 'usuario': 'bruno'}, ctx)
     assert created['ticket']['usuario'] == 'ana'           # un 'usuario' en los argumentos se ignora
-    assert 'trace_id=abc123' in caplog.text and 'tool=crear_ticket' in caplog.text
+    [event] = [r.span for r in caplog.records if hasattr(r, 'span')]      # el span de la herramienta
+    assert event['trace_id'] == 'abc123' and event['kind'] == 'tool' and event['status'] == 'ok'
+    assert event['attributes']['gen_ai.tool.name'] == 'crear_ticket'
+    assert event['attributes']['arguments'] == {'pregunta': 'p', 'contexto_recuperado': []}    # los validados
+    assert event['attributes']['result']['ticket']['id'] == created['ticket']['id']
     tid = created['ticket']['id']
     assert execute_tool('consultar_estado_ticket', {'ticket_id': tid}, ctx)['ticket']['id'] == tid
     assert execute_tool('consultar_estado_ticket', {'ticket_id': tid}, ToolContext(db, 'bruno'))['code'] == 'not_found'

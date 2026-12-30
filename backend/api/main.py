@@ -4,6 +4,7 @@
 
 Rutas:
     POST /predict, GET /health          la versión del RAG elegida con RAG_VERSION (el contrato del TP)
+    GET /ready                          503 si el índice no corresponde al modelo de embeddings configurado
     POST /v0/predict, GET /v0/health    una versión fija: un prefijo por cada versión de backend/rag/versions.py
     POST /threads, GET /threads         crear y listar los hilos de conversación de un usuario
     GET /threads/{id}                   un hilo con sus mensajes (y el estado de cada respuesta) y sus tickets
@@ -16,16 +17,24 @@ pedido trae thread_id (el chat lo manda; evaluar.py no), la pregunta y la respue
 se guardan en ese hilo de tickets.db. Los hilos y tickets son siempre del usuario del pedido: uno ajeno responde
 igual que uno inexistente.
 
-Variables de entorno:
+La configuración sale de las variables de entorno (backend/config.py; valores en .env.example), validadas al
+arrancar: si falta o es inválida alguna, la API no arranca. Las que usa directamente:
     API_KEYS        claves de las aplicaciones cliente, "clave1:cliente1,clave2:cliente2"
     OPENAI_API_KEY  para embeddings y generación
-    CHROMA_DIR      carpeta de Chroma (por defecto data/chroma)
-    RAG_VERSION     versión que atienden las rutas de la raíz (por defecto la de DEFAULT_VERSION)
-    TICKETS_DB      base SQLite de tickets e hilos (por defecto data/tickets.db; se crea al arrancar)
+    CHROMA_DIR      carpeta de Chroma
+    RAG_VERSION     versión que atienden las rutas de la raíz
+    TICKETS_DB      base SQLite de tickets e hilos (se crea al arrancar)
+    EMBEDDING_MODEL, EMBEDDING_DIMENSION, CHUNKER    el índice que verifica /ready
+    LOG_FORMAT      formato de los logs: json (por defecto en la API) o text (el de los scripts)
+
+Observabilidad: los logs salen en JSON por la salida estándar, un evento por línea, con el trace_id del pedido.
+Cada pedido emite un span por etapa (nodo del grafo o paso del RAG), por llamada al modelo y por herramienta
+(backend/observability.py), y termina con el span 'predict', con la latencia por etapa, los tokens y el costo
+estimado. Cada POST /predict queda además en la tabla requests de tickets.db (backend/db/request_log.py).
 """
 import logging
-import os
 import secrets
+import sqlite3
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -38,9 +47,14 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from backend.agent.tools import ToolContext, execute_tool
+from backend.config import load_settings, parse_api_keys
 from backend.db import init_db, threads, tickets
+from backend.db.request_log import save_request
 from backend.log import setup_logging
-from backend.rag.versions import DEFAULT_VERSION, VERSIONS, prefix
+from backend.observability import REQUEST, RequestStats, span, trace
+from backend.rag.ingestion.ingestor import default_collection_name
+from backend.rag.retrieval.index_check import index_problem
+from backend.rag.versions import VERSIONS, prefix
 
 logger = logging.getLogger(__name__)
 
@@ -98,30 +112,10 @@ class Escalation(BaseModel):
 ERROR_STATUS = {'not_found': 404, 'resolved': 409, 'invalid_args': 422, 'unknown_tool': 500}
 
 
-def parse_api_keys(value: str) -> dict[str, str]:
-    """Lee API_KEYS ("clave1:cliente1,clave2:cliente2").
-
-    Args:
-        value: el valor de la variable.
-
-    Returns:
-        Dict clave -> nombre del cliente.
-
-    Raises:
-        ValueError: si no hay ninguna clave bien formada.
-    """
-    pairs = [p.split(':', 1) for p in value.split(',') if ':' in p]
-    keys = {k.strip(): c.strip() for k, c in pairs if k.strip() and c.strip()}
-    if not keys:
-        raise ValueError('API_KEYS está vacía o mal formada. Formato: "clave1:cliente1,clave2:cliente2"')
-    return keys
-
-
-def default_factories() -> dict[str, Callable]:
-    """Una función por versión que la arma con su propia configuración (la misma que usa la evaluación) y
-    CHROMA_DIR (se lee al arrancar la app)."""
-    return {name: (lambda build=build: build(os.environ.get('CHROMA_DIR', 'data/chroma')))
-            for name, build in VERSIONS.items()}
+def default_factories(chroma_dir: str) -> dict[str, Callable]:
+    """Una función por versión que la arma con su propia configuración (la misma que usa la evaluación) sobre
+    el índice de chroma_dir (CHROMA_DIR)."""
+    return {name: (lambda build=build: build(chroma_dir)) for name, build in VERSIONS.items()}
 
 
 def create_app(rag_factories: dict[str, Callable] | None = None, default_version: str | None = None,
@@ -130,25 +124,37 @@ def create_app(rag_factories: dict[str, Callable] | None = None, default_version
 
     Args:
         rag_factories: versión -> función que la arma al arrancar. Si es None, todas las de VERSIONS.
-        default_version: versión de las rutas de la raíz. Si es None, RAG_VERSION o DEFAULT_VERSION.
-        api_keys: claves de los clientes. Si es None, se leen de API_KEYS (fail fast si falta).
-        db_path: ruta de tickets.db. Si es None, TICKETS_DB o data/tickets.db.
+        default_version: versión de las rutas de la raíz. Si es None, RAG_VERSION.
+        api_keys: claves de los clientes. Si es None, se leen de API_KEYS.
+        db_path: ruta de tickets.db. Si es None, TICKETS_DB.
 
     Returns:
-        La aplicación FastAPI.
+        La aplicación FastAPI. Al arrancar valida la configuración (backend/config.py) y no arranca si falta o es
+        inválida alguna variable; OPENAI_API_KEY y API_KEYS se exigen solo si no se inyectan versiones y claves.
     """
-    factories = rag_factories if rag_factories is not None else default_factories()
+    versions = list(rag_factories if rag_factories is not None else VERSIONS)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         load_dotenv(REPO_ROOT / '.env')
-        app.state.api_keys = api_keys if api_keys is not None else parse_api_keys(os.environ.get('API_KEYS', ''))
-        app.state.default_version = default_version or os.environ.get('RAG_VERSION', DEFAULT_VERSION)
+        settings = load_settings(require=[name for name, given in (('OPENAI_API_KEY', rag_factories),
+                                                                   ('API_KEYS', api_keys)) if given is None])
+        app.state.settings = settings
+        app.state.api_keys = api_keys if api_keys is not None else parse_api_keys(settings.api_keys.get_secret_value())
+        app.state.default_version = default_version or settings.rag_version
+        factories = rag_factories if rag_factories is not None else default_factories(settings.chroma_dir)
         if app.state.default_version not in factories:     # fail fast: una versión mal escrita no arranca
             raise ValueError(f'RAG_VERSION={app.state.default_version!r} no existe; versiones: {list(factories)}')
-        app.state.db = db_path or os.environ.get('TICKETS_DB', 'data/tickets.db')
+        app.state.db = db_path or settings.tickets_db
         init_db(app.state.db)
         app.state.rags = {name: factory() for name, factory in factories.items()}
+        # readiness: el índice tiene que corresponder al modelo de embeddings configurado (si no, /ready da 503)
+        app.state.index_problem = index_problem(
+            settings.chroma_dir, default_collection_name(settings.embedding_model_name, settings.chunker),
+            settings.embedding_model_name, settings.embedding_dimension)
+        if app.state.index_problem:
+            logger.warning('El índice no corresponde al modelo de embeddings configurado (/ready responde 503): %s',
+                           app.state.index_problem)
         logger.info('API lista: %d cliente(s), versiones %s, raíz -> %s, base %s', len(app.state.api_keys),
                     list(app.state.rags), app.state.default_version, app.state.db)
         yield
@@ -171,13 +177,32 @@ def create_app(rag_factories: dict[str, Callable] | None = None, default_version
         trace_id = uuid.uuid4().hex
         rag = rags[version]
         history = [m.model_dump() for m in body.history]
-        started = time.perf_counter()
         context = ToolContext(db, body.user, body.thread_id, trace_id)    # para las herramientas del agente (v3)
-        answer = rag.answer(body.prompt, history=history, context=context)
-        latency_ms = round((time.perf_counter() - started) * 1000, 1)
-        logger.info('trace_id=%s version=%s cliente=%s user=%s historial=%d chunks=%s latencia_ms=%s', trace_id,
-                    version, client, body.user, len(history), [c.chunk_id for c in answer.chunks], latency_ms)
+        request = {'trace_id': trace_id, 'client': client, 'user': body.user, 'version': version,
+                   'thread_id': body.thread_id}
+        # todos los eventos del pedido llevan su trace_id; el span del pedido es su último evento, con el costo
+        with trace(trace_id, collect=True) as stats, \
+                span('predict', REQUEST, version=version, client=client, user=body.user, history=len(history)) as root:
+            started = time.perf_counter()
+            try:
+                answer = rag.answer(body.prompt, history=history, context=context)
+            except Exception as e:
+                record_request(db, stats, **request, status='error', error=type(e).__name__,
+                               latency_ms=round((time.perf_counter() - started) * 1000, 1), usage={})
+                raise
+            latency_ms = round((time.perf_counter() - started) * 1000, 1)
+            usage = usage_by_step(answer, stats)
+            route = getattr(answer, 'route', 'rag')
+            record_request(db, stats, **request, status='ok', route=route, latency_ms=latency_ms, usage=usage)
+            root.set(route=route, chunks=[c.chunk_id for c in answer.chunks], latency_ms=latency_ms,
+                     stage_ms=stats.stage_ms, usage=usage, input_tokens=stats.input_tokens,
+                     output_tokens=stats.output_tokens, cost_usd=stats.cost_usd,
+                     **({'unpriced_models': stats.unpriced_models} if stats.unpriced_models else {}))
+            return state_response(answer, body, version, rag, history, latency_ms, stats, trace_id, db)
 
+    def state_response(answer, body: PredictRequest, version: str, rag, history: list[dict], latency_ms: float,
+                       stats: RequestStats, trace_id: str, db: str) -> PredictResponse:
+        """Arma el estado de la respuesta, lo guarda en el hilo si el pedido trae thread_id y arma la respuesta."""
         # sin el system prompt ni credenciales; evaluar.py lee de acá todo lo que necesita
         state = {
             'route': getattr(answer, 'route', 'rag'),
@@ -195,6 +220,8 @@ def create_app(rag_factories: dict[str, Callable] | None = None, default_version
             'valid_citations': answer.valid_citations,
             'usage': answer.usage,
             'latency_ms': latency_ms,
+            'stage_ms': stats.stage_ms,      # milisegundos por etapa (nodo del grafo o paso del RAG)
+            'cost_usd': stats.cost_usd,      # costo estimado del pedido (None si algún modelo no tiene tarifa)
         }
         if hasattr(answer, 'queries'):   # versiones con reescritura: con qué se buscó y sus tokens
             state['rewrite'] = {'queries': answer.queries, 'usage': answer.rewrite_usage}
@@ -209,6 +236,15 @@ def create_app(rag_factories: dict[str, Callable] | None = None, default_version
     def health():
         """Liveness: el proceso responde."""
         return {'status': 'ok'}
+
+    @app.get('/ready')
+    def ready(request: Request):
+        """Readiness: 200 si el índice corresponde al modelo de embeddings configurado (colección con vectores de
+        ese modelo y esa dimensión); si no, 503 con el motivo."""
+        problem = request.app.state.index_problem
+        if problem:
+            return JSONResponse({'status': 'not_ready', 'reason': problem}, status_code=503)
+        return {'status': 'ready'}
 
     def add_routes(router, version: str | None):
         """GET /health y POST /predict; version None es la de la raíz (RAG_VERSION)."""
@@ -226,17 +262,40 @@ def create_app(rag_factories: dict[str, Callable] | None = None, default_version
 
     add_routes(app, None)
     add_thread_and_ticket_routes(app, client_name)
-    for version in factories:
+    for version in versions:
         router = APIRouter(prefix=f'/{prefix(version)}', tags=[version])
         add_routes(router, version)
         app.include_router(router)
     return app
 
 
+def usage_by_step(answer, stats: RequestStats) -> dict:
+    """Tokens de cada paso según la API, como los devuelve state: los del agente (router, rewrite, generation,
+    tools) o los de la reescritura y la generación, más los de los embeddings de la búsqueda."""
+    steps = dict(getattr(answer, 'step_usage', None) or {})
+    if not steps:
+        steps = {key: value for key, value in [('rewrite', getattr(answer, 'rewrite_usage', None)),
+                                               ('generation', answer.usage)] if value}
+    if stats.embedding_tokens:
+        steps['embeddings'] = {'input': stats.embedding_tokens}
+    return steps
+
+
+def record_request(db: str, stats: RequestStats, **row):
+    """Guarda el pedido en el registro de pedidos (tabla requests), con la latencia por etapa, los tokens y el
+    costo de sus spans. Si la base falla, lo deja en el log y el pedido sigue."""
+    try:
+        save_request(db, **row, stage_ms=stats.stage_ms, input_tokens=stats.input_tokens,
+                     output_tokens=stats.output_tokens, cost_usd=stats.cost_usd)
+    except sqlite3.Error as e:
+        logger.warning('no se pudo guardar el pedido en el registro de pedidos: %s', e)
+
+
 def tool_response(name: str, arguments: dict, ctx: ToolContext) -> JSONResponse:
     """Ejecuta una herramienta de tickets y devuelve su resultado con el trace_id; un error de la herramienta
     va con su estado HTTP (ver ERROR_STATUS)."""
-    result = execute_tool(name, arguments, ctx)
+    with trace(ctx.trace_id):      # los eventos de la herramienta llevan el trace_id del pedido
+        result = execute_tool(name, arguments, ctx)
     status = ERROR_STATUS.get(result.get('code'), 500) if 'error' in result else 200
     return JSONResponse({'trace_id': ctx.trace_id, **result}, status_code=status)
 
@@ -294,5 +353,6 @@ def add_thread_and_ticket_routes(app: FastAPI, client_name: Callable):
     app.include_router(router)
 
 
-setup_logging()
+load_dotenv(REPO_ROOT / '.env')       # LOG_FORMAT puede venir del .env (sin pisar el entorno)
+setup_logging(default_format='json')
 app = create_app()

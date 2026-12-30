@@ -16,5 +16,6 @@ ragas
 langchain-openai
 langgraph
 fastapi
+pydantic-settings
 uvicorn
 httpx

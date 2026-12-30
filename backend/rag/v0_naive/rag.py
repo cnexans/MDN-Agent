@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, field
 
 from backend.llm.chat import ChatModel
+from backend.observability import STAGE, span
 from backend.rag.retrieval.dense import Chunk, DenseRetriever, filter_by_score
 
 SYSTEM = """You answer questions about the MDN JavaScript Guide using only the numbered context below the question.
@@ -118,7 +119,10 @@ class NaiveRAG:
             La respuesta con los chunks usados y el prompt.
         """
         if chunks is None:
-            chunks = self.retrieve(question)
+            with span('retrieve', STAGE) as s:
+                chunks = self.retrieve(question)
+                s.set(chunks=len(chunks))
         prompt = build_prompt(question, chunks)
-        text = self.llm.complete(SYSTEM, prompt, history)
+        with span('generate', STAGE):
+            text = self.llm.complete(SYSTEM, prompt, history)
         return Answer(question, text, chunks, prompt, getattr(self.llm, 'last_usage', {}))

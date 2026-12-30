@@ -4,6 +4,8 @@ from abc import ABC, abstractmethod
 import tiktoken
 from openai import OpenAI
 
+from backend.observability import INPUT_TOKENS, RESPONSE_MODEL, model_span
+
 
 class EmbeddingModel(ABC):
     """Interfaz de un modelo de embeddings.
@@ -65,11 +67,16 @@ class OpenAIEmbeddings(EmbeddingModel):
         Raises:
             AssertionError: si algún texto supera max_input_tokens. Se comprueba antes de llamar a la API.
 
-        Suma a tokens_used los tokens que informa la API en la respuesta.
+        Suma a tokens_used los tokens que informa la API en la respuesta, y emite un span de la llamada
+        (backend/observability.py) con esos tokens.
         """
         for tokens in self._encoding.encode_batch(texts, disallowed_special=()):
             assert len(tokens) <= self.max_input_tokens, \
                 f'Texto de {len(tokens)} tokens: supera el máximo de {self.max_input_tokens} de {self.name}'
-        resp = self.client.embeddings.create(input=texts, model=self.name)
+        with model_span('openai', 'embeddings', self.name) as s:
+            resp = self.client.embeddings.create(input=texts, model=self.name)
+            # en embeddings, total_tokens es la entrada (no hay salida)
+            s.set({INPUT_TOKENS: resp.usage.total_tokens, RESPONSE_MODEL: getattr(resp, 'model', None)},
+                  texts=len(texts))
         self.tokens_used += resp.usage.total_tokens
         return [data.embedding for data in resp.data]

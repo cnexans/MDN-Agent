@@ -6,6 +6,8 @@ Tablas:
     threads   hilos de conversación del chat: uno por conversación, con su usuario dueño
     messages  los mensajes de cada hilo, con el trace_id y el estado de cada respuesta (chunks recuperados,
               queries, tokens) para poder depurar la conversación
+    requests  el registro de pedidos: una fila por POST /predict (también los de la evaluación), con su latencia
+              total y por etapa, los tokens y el costo estimado (ver backend/db/request_log.py)
 
 La evaluación no guarda hilos: sus conversaciones viven en el dataset.
 """
@@ -48,6 +50,25 @@ CREATE TABLE IF NOT EXISTS tickets (
     trace_id            TEXT
 );
 CREATE INDEX IF NOT EXISTS tickets_user ON tickets (usuario, id);
+
+CREATE TABLE IF NOT EXISTS requests (
+    trace_id       TEXT PRIMARY KEY,
+    created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
+    client         TEXT NOT NULL,
+    user           TEXT NOT NULL,
+    version        TEXT NOT NULL,
+    thread_id      TEXT,
+    route          TEXT,
+    status         TEXT NOT NULL CHECK (status IN ('ok', 'error')),
+    error          TEXT,
+    latency_ms     REAL NOT NULL,
+    stage_ms       TEXT NOT NULL DEFAULT '{}',
+    usage          TEXT NOT NULL DEFAULT '{}',
+    input_tokens   INTEGER NOT NULL DEFAULT 0,
+    output_tokens  INTEGER NOT NULL DEFAULT 0,
+    cost_usd       REAL
+);
+CREATE INDEX IF NOT EXISTS requests_created ON requests (created_at);
 """
 
 

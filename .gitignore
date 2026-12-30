@@ -12,6 +12,5 @@ Desarrollador_de_agentes_de_IA_2026Q2/
 
 Copia de Hoja membretada A4 - Con footer.docx.pdf
 logs/
-data/chunks/
-data/chroma/
+# data/chunks y data/chroma son lo que genera la ingesta: se versionan (el agente arranca sin volver a ingestar)
 data/tickets.db

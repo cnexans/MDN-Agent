@@ -31,13 +31,13 @@ idioma de la pregunta. Las versiones de una misma pregunta comparten 'grupo' y p
 """
 import argparse
 import logging
-import os
 import time
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-from backend.llm.chat import OpenAIChat
+from backend.config import load_settings
+from backend.llm.chat import create_chat
 from backend.log import setup_logging
 from backend.rag.chunking.versions import DEFAULT_CHUNKER, csv_path
 from backend.rag.ingestion.dataset import read_chunks_csv
@@ -56,7 +56,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Valor de --llm -> función que crea el modelo. Se crea al correr, después de cargar el .env.
 LLMS = {
-    'openai': lambda: OpenAIChat('gpt-6-luna', os.environ.get('OPENAI_API_KEY')),
+    'openai': lambda: create_chat(load_settings().question_generation_model, temperature=0.7),   # QUESTION_GENERATION_MODEL
 }
 
 # Tipo -> archivo JSONL en --generated. Las variantes (informal, typos) van al final porque parten de los demás.
@@ -81,8 +81,10 @@ def parse_args(argv=None):
         argv: lista de argumentos. Si es None, usa sys.argv.
 
     Returns:
-        Las opciones leídas.
+        Las opciones leídas. La semilla y el dataset salen por defecto de la configuración (QUESTION_SEED,
+        EVAL_DATASET).
     """
+    settings = load_settings()
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--types', nargs='+', choices=[*FILES, 'manual'], default=list(FILES))
     p.add_argument('--languages', nargs='+', choices=list(LANGUAGES), default=list(LANGUAGES),
@@ -97,7 +99,7 @@ def parse_args(argv=None):
                    help='categorías de distractoras')
     p.add_argument('--typo-variants', type=int, default=2, help='variantes con errores por pregunta')
     p.add_argument('--typo-rate', type=float, default=0.05, help='probabilidad de alterar cada letra')
-    p.add_argument('--seed', type=int, default=42)
+    p.add_argument('--seed', type=int, default=settings.question_seed, help='por defecto: QUESTION_SEED')
     p.add_argument('--calibration-share', type=float, default=0.3, help='fracción de preguntas para calibración')
     p.add_argument('--min-tokens', type=int, default=50, help='chunks más cortos no se usan')
     p.add_argument('--max-tokens', type=int, default=2000, help='chunks más largos no se usan')
@@ -106,7 +108,7 @@ def parse_args(argv=None):
     p.add_argument('--manual', default='evaluacion/manual_questions.jsonl', help='preguntas escritas a mano')
     p.add_argument('--insecure', default='evaluacion/insecure_questions.jsonl',
                    help='preguntas insegura (ataques) escritas a mano')
-    p.add_argument('--dataset', default='evaluacion/dataset.json')
+    p.add_argument('--dataset', default=settings.eval_dataset, help='por defecto: EVAL_DATASET')
     p.add_argument('--llm', choices=list(LLMS), default='openai')
     p.add_argument('--dry-run', action='store_true', help='no llama al LLM ni escribe archivos')
     return p.parse_args(argv)
@@ -162,8 +164,8 @@ def main(argv=None):
     Args:
         argv: argumentos del CLI. Si es None, usa sys.argv.
     """
-    args = parse_args(argv)
     load_dotenv(REPO_ROOT / '.env')
+    args = parse_args(argv)
     chunks = read_chunks_csv(args.csv)
     pool = eligible(chunks, args.min_tokens, args.max_tokens)
     logger.info('%d chunks, %d aptos (%d a %d tokens)', len(chunks), len(pool), args.min_tokens, args.max_tokens)

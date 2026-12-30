@@ -9,18 +9,21 @@ Reglas:
 - Los argumentos (los que emitiría el modelo) se validan antes de ejecutar. Un error vuelve como resultado
   ({'error', 'code'}), no como excepción que corta el pedido.
 - El usuario, el hilo y el trace_id no son argumentos: los pasa el código, a partir del pedido.
-- Cada invocación queda registrada en el log: herramienta, argumentos validados, resultado y trace_id.
+- Cada invocación queda registrada en el log como un span (backend/observability.py): herramienta, argumentos
+  validados, resultado (o código de error), duración y trace_id.
 
 Por ahora las invocan los endpoints de tickets de la API (para probarlas); el agente las va a usar igual.
 """
 import json
 import logging
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Callable
 
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.db import tickets
+from backend.observability import OPERATION, TOOL, TOOL_NAME, current_trace_id, span, trace
 
 logger = logging.getLogger(__name__)
 
@@ -85,19 +88,22 @@ def execute_tool(name: str, arguments: dict, ctx: ToolContext) -> dict:
         El resultado de la herramienta, o {'error', 'code'} si la herramienta no existe ('unknown_tool') o los
         argumentos son inválidos ('invalid_args', con el detalle).
     """
-    validated = None
-    if name not in TOOLS:
-        result = {'error': f'Herramienta desconocida: {name}', 'code': 'unknown_tool'}
-    else:
-        schema, run = TOOLS[name]
-        try:
-            args = schema.model_validate(arguments)
-            validated = args.model_dump()
-            result = run(ctx, args)
-        except ValidationError as err:
-            result = {'error': 'Argumentos inválidos', 'code': 'invalid_args',
-                      'detail': err.errors(include_url=False, include_context=False)}
-    logger.info('tool trace_id=%s tool=%s user=%s thread_id=%s args=%s result=%s', ctx.trace_id, name, ctx.user,
-                ctx.thread_id, json.dumps(validated, ensure_ascii=False),
-                json.dumps(result, ensure_ascii=False, default=str))
+    # fuera de un pedido de la API (por ejemplo, en los tests), el span lleva igual el trace_id del contexto
+    with (nullcontext() if current_trace_id() or not ctx.trace_id else trace(ctx.trace_id)), \
+            span(f'execute_tool {name}', TOOL, level=logging.INFO,
+                 **{OPERATION: 'execute_tool', TOOL_NAME: name}, user=ctx.user, thread_id=ctx.thread_id) as s:
+        validated = None
+        if name not in TOOLS:
+            result = {'error': f'Herramienta desconocida: {name}', 'code': 'unknown_tool'}
+        else:
+            schema, run = TOOLS[name]
+            try:
+                args = schema.model_validate(arguments)
+                validated = args.model_dump()
+                result = run(ctx, args)
+            except ValidationError as err:
+                result = {'error': 'Argumentos inválidos', 'code': 'invalid_args',
+                          'detail': err.errors(include_url=False, include_context=False)}
+        s.set(arguments=validated, result=json.loads(json.dumps(result, ensure_ascii=False, default=str)),
+              **({'error.code': result['code']} if 'error' in result else {}))
     return result

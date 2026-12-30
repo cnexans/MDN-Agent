@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pydantic import BaseModel
 
 from backend.llm.chat import ChatModel
+from backend.observability import STAGE, span
 from backend.rag.retrieval.dense import Chunk, DenseRetriever, filter_by_score
 from backend.rag.v0_naive.rag import SYSTEM, Answer, NaiveRAG, build_prompt
 
@@ -184,9 +185,14 @@ class QueryRewritingRAG(NaiveRAG):
         """
         queries, rewrite_usage = [], {}
         if chunks is None:
-            queries, rewrite_usage = self.rewrite(question, history)
-            chunks = self.search(queries)
+            with span('rewrite', STAGE) as s:
+                queries, rewrite_usage = self.rewrite(question, history)
+                s.set(queries=len(queries))
+            with span('retrieve', STAGE) as s:
+                chunks = self.search(queries)
+                s.set(chunks=len(chunks))
         prompt = build_prompt(question, chunks)
-        text = self.llm.complete(SYSTEM, prompt, history)
+        with span('generate', STAGE):
+            text = self.llm.complete(SYSTEM, prompt, history)
         return RewrittenAnswer(question, text, chunks, prompt, getattr(self.llm, 'last_usage', {}),
                                queries=queries, rewrite_usage=rewrite_usage)

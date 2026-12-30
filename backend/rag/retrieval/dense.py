@@ -4,11 +4,9 @@ Implementa la interfaz del TP (recuperar(query) -> list[Chunk]) como retrieve(qu
 """
 from dataclasses import dataclass, field
 
-import chromadb
-from chromadb.config import Settings
-
 from backend.rag.embeddings import EmbeddingModel
 from backend.rag.ingestion.ingestor import default_collection_name
+from backend.rag.retrieval.index import read_only_client
 
 
 @dataclass
@@ -62,9 +60,8 @@ class DenseRetriever:
     @property
     def collection(self):
         """Colección de Chroma, abierta en el primer uso."""
-        if self._collection is None:
-            client = chromadb.PersistentClient(path=str(self.persist_dir), settings=Settings(anonymized_telemetry=False))
-            self._collection = client.get_collection(self.collection_name)
+        if self._collection is None:   # una copia de trabajo: abrir el índice versionado lo modifica (ver index.py)
+            self._collection = read_only_client(self.persist_dir).get_collection(self.collection_name)
         return self._collection
 
     def retrieve(self, query: str, k: int | None = None) -> list[Chunk]:

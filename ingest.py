@@ -3,7 +3,7 @@
     python ingest.py [path] [opciones]
 
 [path] es un documento (un index.md) o una carpeta del corpus; si es una carpeta, procesa cada
-documento que contiene. Por defecto es la JavaScript Guide (files/en-us/web/javascript/guide). Las demás opciones se pasan al pipeline (python -m backend.rag.ingestion.main --help),
+documento que contiene. Por defecto es CORPUS_DIR (.env.example: la JavaScript Guide, files/en-us/web/javascript/guide). Las demás opciones se pasan al pipeline (python -m backend.rag.ingestion.main --help),
 por ejemplo:
 
     python ingest.py                                # la JavaScript Guide
@@ -15,10 +15,13 @@ import argparse
 import os
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+from backend.config import load_settings
 from backend.log import setup_logging
 from backend.rag.ingestion import main as rag
 
-DEFAULT_PATH = 'files/en-us/web/javascript/guide'
+REPO_ROOT = Path(__file__).resolve().parent
 
 
 def pattern_for(path: str) -> str:
@@ -46,9 +49,11 @@ def main(argv=None):
     Args:
         argv: argumentos. Si es None, usa sys.argv.
     """
+    load_dotenv(REPO_ROOT / '.env')
+    corpus_dir = load_settings().corpus_dir
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('path', nargs='?', default=DEFAULT_PATH,
-                        help=f'documento o carpeta del corpus (por defecto {DEFAULT_PATH})')
+    parser.add_argument('path', nargs='?', default=corpus_dir,
+                        help=f'documento o carpeta del corpus (por defecto CORPUS_DIR, {corpus_dir})')
     args, rest = parser.parse_known_args(argv)
     if not Path(args.path).exists():
         parser.error(f'no existe {args.path}')
