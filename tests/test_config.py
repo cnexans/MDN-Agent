@@ -5,7 +5,7 @@ from dotenv import dotenv_values
 from fastapi.testclient import TestClient
 
 from backend.api.main import create_app
-from backend.config import CREDENTIALS, ConfigError, load_settings
+from backend.config import ConfigError, load_settings
 from backend.rag import versions
 from backend.rag.ingestion.ingestor import default_collection_name
 from backend.rag.v0_naive import NaiveRAG
@@ -20,7 +20,7 @@ COLLECTION = default_collection_name('text-embedding-3-small', 'v0_headings')
 def test_env_example_defines_everything_but_credentials():
     values = dotenv_values(ENV_EXAMPLE)
     empty = {name for name, value in values.items() if not value}
-    assert empty == {*CREDENTIALS, 'FRONTEND_API_KEY', 'EVAL_API_KEY'}         # solo las claves quedan vacías
+    assert empty == {'OPENAI_API_KEY', 'EVAL_API_KEY'}                         # solo la del proveedor (y la opcional) quedan vacías
     settings = load_settings()                                                 # la de los tests es la de .env.example
     assert (settings.top_k, settings.min_score, settings.max_tool_steps, settings.rewrite_prompt) == (20, 0.3, 4, 'rewrite')
     assert settings.embedding_model_name == 'text-embedding-3-small' and settings.embedding_dimension == 1536

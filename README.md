@@ -8,7 +8,7 @@ Asistente sobre la documentación de MDN Web Docs con RAG: el corpus (por defect
 make install
 ```
 
-Crea `.venv` e instala `requirements.txt`. Después, copiá `.env.example` a `.env` y completá solo las claves (`OPENAI_API_KEY`, `API_KEYS`, `FRONTEND_API_KEY` y, opcional, `EVAL_API_KEY`):
+Crea `.venv` e instala `requirements.txt`. Después, copiá `.env.example` a `.env` y completá solo `OPENAI_API_KEY` (`API_KEYS` y `FRONTEND_API_KEY` vienen con una clave de demo para correrlo en local; si la API se expone, hay que cambiarla):
 
 ```bash
 cp .env.example .env
@@ -22,7 +22,9 @@ Toda la configuración sale de variables de entorno y se valida al arrancar con 
 
 | Variable | Valor en `.env.example` | Qué es |
 |---|---|---|
-| `OPENAI_API_KEY`, `API_KEYS`, `FRONTEND_API_KEY`, `EVAL_API_KEY` | (vacías) | Credenciales: la del proveedor y las de los clientes de la API |
+| `OPENAI_API_KEY` | (vacía) | Credencial del proveedor |
+| `API_KEYS`, `FRONTEND_API_KEY` | `demo-local:frontend`, `demo-local` | Claves de los clientes de la API: una de demo para correrlo en local |
+| `EVAL_API_KEY` | (vacía) | Opcional: la clave de `evaluar.py`; si no está, usa `FRONTEND_API_KEY` |
 | `API_URL`, `FRONTEND_USER` | `http://localhost:8000`, `dev` | URL de la API y usuario precargado del frontend |
 | `RAG_VERSION` | `v3d_sanitize_luna` | Versión que atienden las rutas de la raíz de la API |
 | `CORPUS_DIR`, `CHROMA_DIR`, `TICKETS_DB`, `EVAL_DATASET` | `files/en-us/web/javascript/guide`, `data/chroma`, `data/tickets.db`, `evaluacion/dataset.json` | Rutas: corpus, índice, tickets e hilos, dataset de evaluación |
